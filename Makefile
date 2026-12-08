@@ -46,5 +46,12 @@ test-phase5:
 	docker compose -f docker-compose.test.yml run --rm test pytest -v -m phase5
 	docker compose -f docker-compose.test.yml down -v
 
+# Run k6 load tests (requires `make up` first)
+loadtest-a:
+	docker compose --profile loadtest run --rm k6 run --compatibility-mode=base /scripts/scenario_a_booking.js
+
+loadtest-b:
+	docker compose --profile loadtest run --rm k6 run --compatibility-mode=base /scripts/scenario_b_websocket.js
+
 ps:
 	docker compose ps

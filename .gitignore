@@ -21,4 +21,6 @@ redisdata/
 
 # Loadtest temporary outputs
 loadtest/results/
+loadtest/tokens.json
+loadtest/scenario_meta.json
 *.log
