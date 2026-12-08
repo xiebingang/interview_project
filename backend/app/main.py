@@ -12,7 +12,7 @@ from app.errors import register_exception_handlers
 from app.logging_config import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.redis_client import close_redis, get_redis
-from app.routers import admin, auth, events, health, monitoring, orders
+from app.routers import admin, auth, events, health, monitoring, orders, reports
 from app.seed import seed_default_users
 from app.services.metrics import metrics_collector
 from app.services.realtime import realtime_hub
@@ -79,3 +79,4 @@ app.include_router(admin.router)
 app.include_router(events.router)
 app.include_router(orders.router)
 app.include_router(monitoring.router)
+app.include_router(reports.router)

@@ -17,6 +17,7 @@ dependencies = [
     "bcrypt==4.2.1",
     "httpx==0.28.1",
     "openpyxl==3.1.5",
+    "XlsxWriter==3.2.0",
     "python-multipart==0.0.20",
 ]
 
@@ -37,6 +38,7 @@ markers = [
     "phase2: Phase 2 event CRUD, keyset pagination, optimistic locking, and 100k seat import tests",
     "phase3: Phase 3 booking engine, mock payment, concurrency, and timeout convergence tests",
     "phase4: Phase 4 real-time WebSocket push, additive histogram metrics, and alerting tests",
+    "phase5: Phase 5 500k streaming Excel report and UI integration tests",
 ]
 
 [tool.ruff]

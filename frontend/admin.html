@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Real-Time Monitoring & Ops — FlashTicket</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen">
+  <header class="border-b border-slate-800 bg-slate-900/80 sticky top-0 z-10">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-4">
+        <a href="/index.html" class="text-sm text-sky-400 hover:underline">&larr; Back to Events</a>
+        <h1 class="text-base font-bold text-amber-400">Admin Real-Time Monitoring & Ops Console</h1>
+      </div>
+      <span id="ws-status" class="text-xs font-mono px-2 py-1 rounded bg-slate-800 text-slate-400">WS: Connecting</span>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    <!-- Live KPI Summary Cards -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-3 text-center">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">System RPS</div>
+        <div id="kpi-rps" class="text-2xl font-bold font-mono text-sky-400">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">p50 / p95 / p99 (ms)</div>
+        <div id="kpi-lat" class="text-base font-bold font-mono text-emerald-400 mt-1">0 / 0 / 0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">5xx Error Rate</div>
+        <div id="kpi-err" class="text-2xl font-bold font-mono text-rose-400">0.0%</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">Live WS Conns</div>
+        <div id="kpi-ws" class="text-2xl font-bold font-mono text-indigo-400">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-3">
+        <div class="text-xs text-slate-400">Payment Fail Rate</div>
+        <div id="kpi-payfail" class="text-2xl font-bold font-mono text-amber-400">0.0%</div>
+      </div>
+    </section>
+
+    <!-- 3 Live Per-Second Charts -->
+    <section class="grid lg:grid-cols-3 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold text-slate-300 mb-2">RPS & Active WebSockets (1s)</h2>
+        <canvas id="chart-rps" height="170"></canvas>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold text-slate-300 mb-2">Latency Quantiles p50 / p95 / p99 (ms)</h2>
+        <canvas id="chart-lat" height="170"></canvas>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-xs font-semibold text-slate-300 mb-2">5xx Error % vs Payment Fail %</h2>
+        <canvas id="chart-err" height="170"></canvas>
+      </div>
+    </section>
+
+    <!-- Live Anomaly Alerts Feed -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-rose-400">Real-Time Anomaly Alerts</h2>
+        <button onclick="loadAlerts()" class="text-xs text-slate-400 hover:text-slate-200">Refresh</button>
+      </div>
+      <div id="alerts-list" class="space-y-2 text-xs font-mono max-h-48 overflow-y-auto"></div>
+    </section>
+
+    <!-- Cross-Service Request Log Tracer (Section 6.6) -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <h2 class="text-sm font-semibold">Cross-Service Request Tracer (by X-Request-Id)</h2>
+      <div class="flex gap-2 text-xs">
+        <input id="trace-req-id" placeholder="Paste request_id..." class="flex-1 bg-slate-950 border border-slate-800 rounded px-3 py-2 font-mono" />
+        <button onclick="searchLogs()" class="px-4 py-2 rounded bg-sky-600 hover:bg-sky-500 font-medium">Search Logs</button>
+      </div>
+      <pre id="logs-output" class="bg-slate-950 border border-slate-800 rounded p-3 text-xs font-mono text-slate-300 max-h-48 overflow-auto">Enter a request_id to inspect its trace across api-1, api-2, worker, and mock-payment.</pre>
+    </section>
+
+    <!-- User Role & Status Management (Section 6.6) -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">User Management (Instant Token Invalidation)</h2>
+        <button onclick="loadUsers()" class="text-xs text-sky-400 hover:underline">Refresh Users</button>
+      </div>
+      <div id="users-table" class="space-y-2 text-xs"></div>
+    </section>
+  </main>
+
+  <script>
+    const token = localStorage.getItem('jwt_token');
+    if (!token) location.href = '/index.html';
+
+    async function api(path, opts = {}) {
+      const headers = opts.headers || {};
+      headers['Authorization'] = `Bearer ${token}`;
+      if (opts.json) {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(opts.json);
+      }
+      return fetch(path, { ...opts, headers });
+    }
+
+    const MAX_POINTS = 60;
+    const labels = [];
+
+    function makeChart(canvasId, datasets) {
+      return new Chart(document.getElementById(canvasId), {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          animation: false,
+          responsive: true,
+          scales: {
+            x: { ticks: { color: '#64748b', maxTicksLimit: 6 } },
+            y: { beginAtZero: true, ticks: { color: '#94a3b8' } }
+          },
+          plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 10, font: { size: 10 } } } }
+        }
+      });
+    }
+
+    const rpsChart = makeChart('chart-rps', [
+      { label: 'RPS', data: [], borderColor: '#38bdf8', tension: 0.2 },
+      { label: 'WS Conns', data: [], borderColor: '#818cf8', tension: 0.2 }
+    ]);
+    const latChart = makeChart('chart-lat', [
+      { label: 'p50', data: [], borderColor: '#34d399', tension: 0.2 },
+      { label: 'p95', data: [], borderColor: '#fbbf24', tension: 0.2 },
+      { label: 'p99', data: [], borderColor: '#f87171', tension: 0.2 }
+    ]);
+    const errChart = makeChart('chart-err', [
+      { label: '5xx %', data: [], borderColor: '#fb7185', tension: 0.2 },
+      { label: 'Pay Fail %', data: [], borderColor: '#f59e0b', tension: 0.2 }
+    ]);
+
+    function pushMetricPoint(pt) {
+      const t = pt.ts_second.slice(11, 19);
+      if (labels[labels.length - 1] === t) return;
+      labels.push(t);
+      rpsChart.data.datasets[0].data.push(pt.rps);
+      rpsChart.data.datasets[1].data.push(pt.ws_connections);
+      latChart.data.datasets[0].data.push(pt.p50_ms);
+      latChart.data.datasets[1].data.push(pt.p95_ms);
+      latChart.data.datasets[2].data.push(pt.p99_ms);
+      errChart.data.datasets[0].data.push((pt.error_rate * 100).toFixed(1));
+      errChart.data.datasets[1].data.push((pt.payment_failure_rate * 100).toFixed(1));
+
+      if (labels.length > MAX_POINTS) {
+        labels.shift();
+        [rpsChart, latChart, errChart].forEach(c => c.data.datasets.forEach(d => d.data.shift()));
+      }
+      rpsChart.update();
+      latChart.update();
+      errChart.update();
+
+      document.getElementById('kpi-rps').textContent = pt.rps;
+      document.getElementById('kpi-lat').textContent = `${pt.p50_ms} / ${pt.p95_ms} / ${pt.p99_ms}`;
+      document.getElementById('kpi-err').textContent = `${(pt.error_rate * 100).toFixed(1)}%`;
+      document.getElementById('kpi-ws').textContent = pt.ws_connections;
+      document.getElementById('kpi-payfail').textContent = `${(pt.payment_failure_rate * 100).toFixed(1)}%`;
+    }
+
+    async function loadInitialMetrics() {
+      const res = await api('/api/v1/monitoring/metrics?seconds=60');
+      if (res.status === 401 || res.status === 403) { location.href = '/index.html'; return; }
+      const data = await res.json();
+      for (const pt of data.series) pushMetricPoint(pt);
+    }
+
+    async function loadAlerts() {
+      const res = await api('/api/v1/monitoring/alerts?limit=25');
+      if (!res.ok) return;
+      const alerts = await res.json();
+      const box = document.getElementById('alerts-list');
+      if (!alerts.length) {
+        box.innerHTML = '<div class="text-slate-500">No anomaly alerts triggered.</div>';
+        return;
+      }
+      box.innerHTML = alerts.map(renderAlertItem).join('');
+    }
+
+    function renderAlertItem(a) {
+      const color = a.severity === 'CRITICAL' ? 'border-rose-800 bg-rose-950/40 text-rose-200' : 'border-amber-800 bg-amber-950/40 text-amber-200';
+      return `<div class="p-2.5 rounded border ${color}">[${a.severity}] ${a.created_at.slice(11, 19)} <b>${a.alert_type}</b> — ${a.message}</div>`;
+    }
+
+    function connectAdminWS() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const badge = document.getElementById('ws-status');
+      const ws = new WebSocket(`${proto}//${location.host}/ws/admin/monitoring`);
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+        badge.textContent = 'WS: Streaming 1s';
+        badge.className = 'text-xs font-mono px-2 py-1 rounded bg-emerald-900/70 text-emerald-300';
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'metrics_1s') pushMetricPoint(msg.data);
+        if (msg.type === 'alert') {
+          const box = document.getElementById('alerts-list');
+          box.insertAdjacentHTML('afterbegin', renderAlertItem(msg.data));
+        }
+      };
+      ws.onclose = () => {
+        badge.textContent = 'WS: Reconnecting';
+        setTimeout(connectAdminWS, 1500);
+      };
+    }
+
+    async function searchLogs() {
+      const reqId = document.getElementById('trace-req-id').value.trim();
+      if (!reqId) return;
+      const res = await api(`/api/v1/admin/logs?request_id=${encodeURIComponent(reqId)}`);
+      const rows = await res.json();
+      const out = document.getElementById('logs-output');
+      if (!res.ok || !rows.length) {
+        out.textContent = `No logs found for request_id=${reqId} (Worker flushes stream every ~1s).`;
+        return;
+      }
+      out.textContent = rows.map(r => `${r.timestamp} [${r.service_name}] [${r.level}] ${r.message}`).join('\n');
+    }
+
+    async function loadUsers() {
+      const res = await api('/api/v1/admin/users');
+      if (!res.ok) return;
+      const users = await res.json();
+      document.getElementById('users-table').innerHTML = users.map(u => `
+        <div class="p-2.5 rounded bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div class="font-mono">#${u.id} ${u.email} <span class="text-slate-500">(auth_v=${u.auth_version})</span></div>
+          <div class="flex items-center gap-2">
+            <select onchange="updateUser(${u.id}, { role: this.value })" class="bg-slate-900 border border-slate-700 rounded px-2 py-1">
+              ${['admin', 'user', 'viewer'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}
+            </select>
+            <button onclick="updateUser(${u.id}, { is_active: ${!u.is_active} })" class="px-2.5 py-1 rounded font-mono ${u.is_active ? 'bg-emerald-900/60 text-emerald-300' : 'bg-rose-900/60 text-rose-300'}">
+              ${u.is_active ? 'Active' : 'Disabled'}
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function updateUser(uid, patch) {
+      const res = await api(`/api/v1/admin/users/${uid}`, { method: 'PATCH', json: patch });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error?.message || 'Update failed');
+      }
+      await loadUsers();
+    }
+
+    (async () => {
+      await loadInitialMetrics();
+      await loadAlerts();
+      await loadUsers();
+      connectAdminWS();
+    })();
+  </script>
+</body>
+</html>
