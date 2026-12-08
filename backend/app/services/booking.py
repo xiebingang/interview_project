@@ -29,6 +29,7 @@ from app.models.order import (
 from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.seat import Seat, SeatStatus
 from app.schemas.order import CreateOrderRequest, OrderItemResponse, OrderResponse
+from app.services.metrics import metrics_collector
 
 logger = logging.getLogger("app.services.booking")
 
@@ -103,22 +104,14 @@ async def _emit_seat_change_outbox(
     seats: list[Seat],
     new_status: str,
     order_id: str,
-) -> int:
-    """Atomically increment per-event seat_event_seq and enqueue outbox event in same TX."""
-    seq = await db.scalar(
-        update(Event)
-        .where(Event.id == event_id)
-        .values(seat_event_seq=Event.seat_event_seq + 1)
-        .returning(Event.seat_event_seq)
-    )
-    assert seq is not None
+) -> None:
+    """Append outbox event without locking the Event row; Worker assigns dense seq on drain."""
     db.add(
         OutboxEvent(
             event_type="SEAT_STATUS_CHANGED",
             aggregate_id=str(event_id),
             payload={
                 "event_id": event_id,
-                "seq": int(seq),
                 "order_id": order_id,
                 "status": new_status,
                 "seat_ids": [s.id for s in seats],
@@ -126,7 +119,6 @@ async def _emit_seat_change_outbox(
             status=OutboxStatus.PENDING,
         )
     )
-    return int(seq)
 
 
 async def _release_order_resources(
@@ -474,9 +466,11 @@ async def handle_payment_webhook(
         order.paid_at = db_now
         order.payment_id = payment_id
         order.updated_at = db_now
+        metrics_collector.record_payment_outcome(success=True)
         await _emit_seat_change_outbox(db, order.event_id, seats, SeatStatus.SOLD, order.id)
     else:
         order.payment_id = payment_id
+        metrics_collector.record_payment_outcome(success=False)
         await _release_order_resources(db, order, OrderStatus.CANCELLED, db_now)
 
     await db.commit()

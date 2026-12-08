@@ -36,5 +36,10 @@ test-phase3:
 	docker compose -f docker-compose.test.yml run --rm test pytest -v -m phase3
 	docker compose -f docker-compose.test.yml down -v
 
+# Run only Phase 4 tests
+test-phase4:
+	docker compose -f docker-compose.test.yml run --rm test pytest -v -m phase4
+	docker compose -f docker-compose.test.yml down -v
+
 ps:
 	docker compose ps

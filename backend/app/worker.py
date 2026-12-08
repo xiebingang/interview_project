@@ -1,7 +1,8 @@
-"""Background worker for outbox cache invalidation and reliable Redis Streams log persistence."""
+"""Background worker for outbox publishing (seq assignment), log streams, seat imports, expiration, and alerts."""
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import logging
 import signal
 
@@ -16,10 +17,14 @@ from app.config import get_settings
 from app.db import async_session_factory, engine
 from app.logging_config import configure_logging
 from app.logging_stream import LOG_STREAM_GROUP, LOG_STREAM_KEY
+from app.models.event import Event
+from app.models.monitoring import SeatEvent
 from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.service_log import ServiceLog
 from app.redis_client import close_redis, get_redis
 from app.services.booking import expire_pending_orders_once
+from app.services.metrics import evaluate_alerts_once
+from app.services.realtime import WS_AUTH_REVOKE_CHANNEL, WS_EVENT_CHANNEL_PREFIX
 from app.services.seat_import import process_pending_imports_once
 
 logger = logging.getLogger("app.worker")
@@ -40,13 +45,13 @@ async def ensure_log_stream_group(redis: aioredis.Redis) -> None:
 
 
 async def process_outbox_once(session: AsyncSession, redis: aioredis.Redis) -> int:
-    """Process pending outbox events and invalidate stale Redis auth cache entries."""
+    """Drain committed outbox events, assign gap-free per-event seq, and publish to Redis Pub/Sub."""
     events = (
         await session.scalars(
             select(OutboxEvent)
             .where(OutboxEvent.status == OutboxStatus.PENDING)
             .order_by(OutboxEvent.id.asc())
-            .limit(50)
+            .limit(200)
             .with_for_update(skip_locked=True)
         )
     ).all()
@@ -54,15 +59,81 @@ async def process_outbox_once(session: AsyncSession, redis: aioredis.Redis) -> i
     if not events:
         return 0
 
+    # Lock affected Event rows in ascending ID order to assign dense gap-free seq numbers
+    affected_event_ids = sorted(
+        {
+            int(ev.aggregate_id)
+            for ev in events
+            if ev.event_type == "SEAT_STATUS_CHANGED"
+        }
+    )
+    event_map: dict[int, Event] = {}
+    if affected_event_ids:
+        locked_events = (
+            await session.scalars(
+                select(Event)
+                .where(Event.id.in_(affected_event_ids))
+                .order_by(Event.id.asc())
+                .with_for_update()
+            )
+        ).all()
+        event_map = {e.id: e for e in locked_events}
+
     now = datetime.now(timezone.utc)
+    pubsub_messages: list[tuple[str, dict]] = []
+
     for ev in events:
         if ev.event_type == "USER_AUTH_UPDATED":
             user_id = int(ev.aggregate_id)
             await redis.delete(user_auth_cache_key(user_id))
+            pubsub_messages.append((WS_AUTH_REVOKE_CHANNEL, {"user_id": user_id}))
+        elif ev.event_type == "SEAT_STATUS_CHANGED":
+            event_id = int(ev.aggregate_id)
+            event_row = event_map.get(event_id)
+            if event_row is not None:
+                event_row.seat_event_seq += 1
+                seq = int(event_row.seat_event_seq)
+                payload = ev.payload or {}
+                seat_ids = [int(x) for x in payload.get("seat_ids", [])]
+                status = str(payload.get("status", ""))
+                order_id = str(payload.get("order_id", ""))
+
+                session.add(
+                    SeatEvent(
+                        event_id=event_id,
+                        seq=seq,
+                        order_id=order_id,
+                        status=status,
+                        seat_ids=seat_ids,
+                        created_at=now,
+                    )
+                )
+                pubsub_messages.append(
+                    (
+                        f"{WS_EVENT_CHANNEL_PREFIX}{event_id}",
+                        {
+                            "type": "seat_update",
+                            "event_id": event_id,
+                            "seq": seq,
+                            "order_id": order_id,
+                            "status": status,
+                            "seat_ids": seat_ids,
+                        },
+                    )
+                )
+
         ev.status = OutboxStatus.PUBLISHED
         ev.published_at = now
 
+    # Commit seat_events & PUBLISHED markers before broadcasting to Redis Pub/Sub
     await session.commit()
+
+    for channel, message in pubsub_messages:
+        try:
+            await redis.publish(channel, json.dumps(message))
+        except Exception as exc:
+            logger.warning("Redis publish failed on %s: %s", channel, exc)
+
     return len(events)
 
 
@@ -115,7 +186,6 @@ async def process_log_stream_once(
     """Read new or reclaimed pending log entries, commit to DB, then XACK."""
     await ensure_log_stream_group(redis)
 
-    # Reclaim unacknowledged entries left behind by crashed workers
     reclaimed = await redis.xautoclaim(
         name=LOG_STREAM_KEY,
         groupname=LOG_STREAM_GROUP,
@@ -133,7 +203,6 @@ async def process_log_stream_once(
             await redis.xack(LOG_STREAM_KEY, LOG_STREAM_GROUP, *ids)
             total += len(ids)
 
-    # Read newly arriving entries
     streams = await redis.xreadgroup(
         groupname=LOG_STREAM_GROUP,
         consumername=consumer_name,
@@ -171,6 +240,7 @@ async def run_worker() -> None:
                     await process_log_stream_once(session, redis, settings.replica_id)
                     await process_pending_imports_once(session)
                     await expire_pending_orders_once(session)
+                    await evaluate_alerts_once(session, redis)
             except Exception as exc:
                 logger.exception("Worker iteration failed: %s", exc)
 

@@ -17,6 +17,7 @@ from app.db import get_db
 from app.errors import AppError
 from app.models.event import Event, EventStatus, EventZone
 from app.models.import_job import ImportJob, ImportJobError, ImportJobStatus, ImportMode
+from app.models.monitoring import SeatEvent
 from app.models.order import Order
 from app.models.seat import Seat, SeatStatus
 from app.models.user import UserRole
@@ -27,6 +28,7 @@ from app.schemas.event import (
     EventUpdateRequest,
     ImportJobErrorResponse,
     ImportJobResponse,
+    SeatEventResponse,
     SeatListResponse,
     SeatResponse,
     ZoneResponse,
@@ -308,9 +310,9 @@ async def list_event_seats(
     _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
     db: AsyncSession = Depends(get_db),
 ) -> SeatListResponse:
-    """List seats for an event using ID keyset pagination."""
-    exists = await db.scalar(select(Event.id).where(Event.id == event_id))
-    if exists is None:
+    """List seats for an event using ID keyset pagination alongside authoritative last_seq."""
+    event = await db.scalar(select(Event).where(Event.id == event_id))
+    if event is None:
         raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
 
     stmt = select(Seat).where(Seat.event_id == event_id)
@@ -340,7 +342,42 @@ async def list_event_seats(
             for s in page
         ],
         next_cursor=next_cursor,
+        last_seq=int(event.seat_event_seq),
     )
+
+
+@router.get("/events/{event_id}/seat-events", response_model=list[SeatEventResponse])
+async def list_seat_events(
+    event_id: int,
+    after_seq: int = Query(default=0, ge=0, description="Return deltas with seq > after_seq"),
+    limit: int = Query(default=200, ge=1, le=1000),
+    _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
+    db: AsyncSession = Depends(get_db),
+) -> list[SeatEventResponse]:
+    """Return ordered seat status deltas after a client's last known sequence number (Q4.2)."""
+    exists = await db.scalar(select(Event.id).where(Event.id == event_id))
+    if exists is None:
+        raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
+
+    deltas = (
+        await db.scalars(
+            select(SeatEvent)
+            .where(SeatEvent.event_id == event_id, SeatEvent.seq > after_seq)
+            .order_by(SeatEvent.seq.asc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        SeatEventResponse(
+            seq=int(d.seq),
+            event_id=d.event_id,
+            order_id=d.order_id,
+            status=d.status,
+            seat_ids=d.seat_ids,
+            created_at=d.created_at,
+        )
+        for d in deltas
+    ]
 
 
 @router.post("/events/{event_id}/seats/import", response_model=ImportJobResponse)

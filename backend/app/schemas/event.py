@@ -94,10 +94,22 @@ class SeatResponse(BaseModel):
 
 
 class SeatListResponse(BaseModel):
-    """Cursor-paginated seat listing."""
+    """Cursor-paginated seat listing including authoritative last_seq for WS handshake."""
 
     items: list[SeatResponse]
     next_cursor: int | None
+    last_seq: int = 0
+
+
+class SeatEventResponse(BaseModel):
+    """Ordered seat status delta returned for client gap resynchronization."""
+
+    seq: int
+    event_id: int
+    order_id: str
+    status: str
+    seat_ids: list[int]
+    created_at: datetime
 
 
 class ImportJobResponse(BaseModel):

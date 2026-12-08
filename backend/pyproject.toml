@@ -36,6 +36,7 @@ markers = [
     "phase1: Phase 1 auth, RBAC, and distributed logging tests",
     "phase2: Phase 2 event CRUD, keyset pagination, optimistic locking, and 100k seat import tests",
     "phase3: Phase 3 booking engine, mock payment, concurrency, and timeout convergence tests",
+    "phase4: Phase 4 real-time WebSocket push, additive histogram metrics, and alerting tests",
 ]
 
 [tool.ruff]

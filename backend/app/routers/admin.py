@@ -1,5 +1,6 @@
 """Admin endpoints for user role/status management and cross-service log lookup."""
 
+import json
 import logging
 
 from fastapi import APIRouter, Depends, Query
@@ -18,6 +19,7 @@ from app.models.service_log import ServiceLog
 from app.models.user import User, UserRole
 from app.redis_client import get_redis
 from app.schemas.admin import AdminUpdateUserRequest, ServiceLogResponse, UserSummary
+from app.services.realtime import WS_AUTH_REVOKE_CHANNEL
 
 logger = logging.getLogger("app.admin.router")
 
@@ -105,7 +107,12 @@ async def update_user(
 
     if changed:
         try:
-            await get_redis().delete(user_auth_cache_key(target.id))
+            redis = get_redis()
+            await redis.delete(user_auth_cache_key(target.id))
+            await redis.publish(
+                WS_AUTH_REVOKE_CHANNEL,
+                json.dumps({"user_id": target.id}),
+            )
         except Exception as exc:
             logger.error(
                 "Sync Redis invalidation failed for user %s (outbox will retry): %s",

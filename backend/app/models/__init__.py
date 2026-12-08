@@ -2,6 +2,7 @@
 
 from app.models.event import Event, EventStatus, EventZone
 from app.models.import_job import ImportJob, ImportJobError, ImportJobStatus, ImportMode
+from app.models.monitoring import Alert, Metric1s, SeatEvent
 from app.models.order import (
     IdempotencyKey,
     IdempotencyStatus,
@@ -38,4 +39,7 @@ __all__ = [
     "UserEventQuota",
     "IdempotencyKey",
     "IdempotencyStatus",
+    "SeatEvent",
+    "Metric1s",
+    "Alert",
 ]

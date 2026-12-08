@@ -22,6 +22,7 @@ from app.errors import AppError
 from app.models.user import User, UserRole
 from app.redis_client import get_redis
 from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserMeResponse
+from app.services.realtime import WS_AUTH_REVOKE_CHANNEL
 
 logger = logging.getLogger("app.auth.router")
 
@@ -133,6 +134,10 @@ async def logout(
     remaining_ttl = max(1, current_user.exp - now_ts)
     try:
         await redis.set(revoked_token_key(current_user.jti), "1", ex=remaining_ttl)
+        await redis.publish(
+            WS_AUTH_REVOKE_CHANNEL,
+            json.dumps({"jti": current_user.jti, "user_id": current_user.id}),
+        )
     except Exception as exc:
         logger.error("Failed to persist logout revocation in Redis: %s", exc)
         raise AppError(

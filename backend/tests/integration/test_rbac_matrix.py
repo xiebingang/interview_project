@@ -16,7 +16,7 @@ from app.main import app
 from app.models.user import UserRole
 from app.services.seat_import import process_import_job
 
-pytestmark = [pytest.mark.phase1, pytest.mark.phase2, pytest.mark.phase3]
+pytestmark = [pytest.mark.phase1, pytest.mark.phase2, pytest.mark.phase3, pytest.mark.phase4]
 
 
 def _extract_required_roles(route: APIRoute) -> tuple[bool, set[str]]:
@@ -180,6 +180,18 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
         },
         ("GET", "/api/v1/events/{event_id}/seats"): {
             "path": f"/api/v1/events/{event_id}/seats",
+            "expected_ok": {200},
+        },
+        ("GET", "/api/v1/events/{event_id}/seat-events"): {
+            "path": f"/api/v1/events/{event_id}/seat-events?after_seq=0",
+            "expected_ok": {200},
+        },
+        ("GET", "/api/v1/monitoring/metrics"): {
+            "path": "/api/v1/monitoring/metrics?seconds=60",
+            "expected_ok": {200},
+        },
+        ("GET", "/api/v1/monitoring/alerts"): {
+            "path": "/api/v1/monitoring/alerts?limit=10",
             "expected_ok": {200},
         },
         ("POST", "/api/v1/events/{event_id}/seats/import"): {
