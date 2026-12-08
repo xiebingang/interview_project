@@ -17,6 +17,7 @@ from app.db import get_db
 from app.errors import AppError
 from app.models.event import Event, EventStatus, EventZone
 from app.models.import_job import ImportJob, ImportJobError, ImportJobStatus, ImportMode
+from app.models.order import Order
 from app.models.seat import Seat, SeatStatus
 from app.models.user import UserRole
 from app.schemas.event import (
@@ -250,16 +251,19 @@ async def delete_event(
         raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
     ensure_owner_or_admin(event.owner_id, current_user)
 
+    order_count = await db.scalar(
+        select(func.count(Order.id)).where(Order.event_id == event_id)
+    )
     active_seat_count = await db.scalar(
         select(func.count(Seat.id)).where(
             Seat.event_id == event_id,
             Seat.status != SeatStatus.AVAILABLE,
         )
     )
-    if active_seat_count and active_seat_count > 0:
+    if (order_count and order_count > 0) or (active_seat_count and active_seat_count > 0):
         raise AppError(
             "EVENT_HAS_ORDERS",
-            "Cannot delete an event with locked or sold seats/orders",
+            "Cannot delete an event with existing orders or locked/sold seats",
             status_code=409,
         )
 

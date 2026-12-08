@@ -19,6 +19,7 @@ from app.logging_stream import LOG_STREAM_GROUP, LOG_STREAM_KEY
 from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.service_log import ServiceLog
 from app.redis_client import close_redis, get_redis
+from app.services.booking import expire_pending_orders_once
 from app.services.seat_import import process_pending_imports_once
 
 logger = logging.getLogger("app.worker")
@@ -169,6 +170,7 @@ async def run_worker() -> None:
                     await process_outbox_once(session, redis)
                     await process_log_stream_once(session, redis, settings.replica_id)
                     await process_pending_imports_once(session)
+                    await expire_pending_orders_once(session)
             except Exception as exc:
                 logger.exception("Worker iteration failed: %s", exc)
 

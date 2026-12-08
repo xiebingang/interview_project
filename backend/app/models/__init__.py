@@ -2,6 +2,15 @@
 
 from app.models.event import Event, EventStatus, EventZone
 from app.models.import_job import ImportJob, ImportJobError, ImportJobStatus, ImportMode
+from app.models.order import (
+    IdempotencyKey,
+    IdempotencyStatus,
+    Order,
+    OrderItem,
+    OrderItemStatus,
+    OrderStatus,
+    UserEventQuota,
+)
 from app.models.outbox import OutboxEvent, OutboxStatus
 from app.models.seat import Seat, SeatStatus
 from app.models.service_log import ServiceLog
@@ -22,4 +31,11 @@ __all__ = [
     "ImportJobError",
     "ImportJobStatus",
     "ImportMode",
+    "Order",
+    "OrderStatus",
+    "OrderItem",
+    "OrderItemStatus",
+    "UserEventQuota",
+    "IdempotencyKey",
+    "IdempotencyStatus",
 ]

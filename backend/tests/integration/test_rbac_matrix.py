@@ -1,6 +1,7 @@
 """Systematic RBAC route coverage, permission matrix, and resource ownership tests (Q5.3)."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 
 from fastapi.routing import APIRoute
@@ -9,11 +10,13 @@ import pytest
 
 from app.auth.dependencies import AuthenticatedUser, ensure_owner_or_admin
 from app.config import get_settings
+from app.db import async_session_factory
 from app.errors import AppError
 from app.main import app
 from app.models.user import UserRole
+from app.services.seat_import import process_import_job
 
-pytestmark = [pytest.mark.phase1, pytest.mark.phase2]
+pytestmark = [pytest.mark.phase1, pytest.mark.phase2, pytest.mark.phase3]
 
 
 def _extract_required_roles(route: APIRoute) -> tuple[bool, set[str]]:
@@ -84,7 +87,7 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
     event_id = ev_resp.json()["id"]
 
     # Create an import job owned by User
-    csv_bytes = b"zone_code,row_label,seat_number\nVIP,R1,1\n"
+    csv_bytes = b"zone_code,row_label,seat_number\nVIP,R1,1\nVIP,R1,2\nVIP,R1,3\nVIP,R1,4\nVIP,R1,5\nVIP,R1,6\n"
     imp_resp = await client.post(
         f"/api/v1/events/{event_id}/seats/import",
         files={"file": ("rbac.csv", csv_bytes, "text/csv")},
@@ -92,6 +95,43 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
     )
     assert imp_resp.status_code in (200, 202)
     job_id = imp_resp.json()["id"]
+
+    # Create a published open-sale event with imported seats for order RBAC cases
+    now = datetime.now(timezone.utc)
+    open_ev = (
+        await client.post(
+            "/api/v1/events",
+            json={
+                **_sample_event_payload(),
+                "sale_start_at": (now - timedelta(hours=1)).isoformat(),
+                "sale_end_at": (now + timedelta(days=1)).isoformat(),
+            },
+            headers={"Authorization": f"Bearer {tokens[UserRole.USER]}"},
+        )
+    ).json()
+    open_ev_id = open_ev["id"]
+    imp_open = await client.post(
+        f"/api/v1/events/{open_ev_id}/seats/import",
+        files={"file": ("open.csv", csv_bytes, "text/csv")},
+        headers={"Authorization": f"Bearer {tokens[UserRole.USER]}"},
+    )
+    async with async_session_factory() as session:
+        await process_import_job(session, imp_open.json()["id"])
+    await client.post(
+        f"/api/v1/events/{open_ev_id}/publish",
+        headers={"Authorization": f"Bearer {tokens[UserRole.USER]}"},
+    )
+
+    async def make_fresh_order(role_tok: str) -> str:
+        r = await client.post(
+            "/api/v1/orders",
+            json={"event_id": open_ev_id, "zone_code": "VIP", "quantity": 1},
+            headers={"Authorization": f"Bearer {role_tok}"},
+        )
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    sample_order_id = await make_fresh_order(tokens[UserRole.USER])
 
     async def make_fresh_event(role_tok: str) -> int:
         r = await client.post(
@@ -155,61 +195,92 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
             "path": f"/api/v1/import-jobs/{job_id}/errors",
             "expected_ok": {200},
         },
+        ("POST", "/api/v1/orders"): {
+            "json": {"event_id": open_ev_id, "zone_code": "VIP", "quantity": 1},
+            "expected_ok": {201},
+        },
+        ("GET", "/api/v1/orders"): {"expected_ok": {200}},
+        ("GET", "/api/v1/orders/{order_id}"): {
+            "path": f"/api/v1/orders/{sample_order_id}",
+            "expected_ok": {200},
+        },
+        ("POST", "/api/v1/orders/{order_id}/cancel"): {
+            "dynamic_order": True,
+            "expected_ok": {200},
+        },
+        ("POST", "/api/v1/orders/{order_id}/pay"): {
+            "path": f"/api/v1/orders/{sample_order_id}/pay",
+            "json": {"simulate_result": "success", "delay_ms": 0},
+            "expected_ok": {202},
+        },
     }
 
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api/v1"):
-            continue
-        is_public, allowed_roles = _extract_required_roles(route)
-        if is_public:
-            continue
+    mock_pay_resp = MagicMock()
+    mock_pay_resp.raise_for_status.return_value = None
+    mock_pay_resp.json.return_value = {"payment_id": "pay_mock", "order_id": sample_order_id, "status": "ACCEPTED"}
+    mock_http_ctx = AsyncMock()
+    mock_http_ctx.__aenter__.return_value.post = AsyncMock(return_value=mock_pay_resp)
 
-        for method in route.methods:
-            if method in ("HEAD", "OPTIONS"):
+    with patch("app.routers.orders.httpx.AsyncClient", return_value=mock_http_ctx):
+        for route in app.routes:
+            if not isinstance(route, APIRoute) or not route.path.startswith("/api/v1"):
                 continue
-            case = endpoint_cases.get((method, route.path))
-            assert case is not None, f"Missing RBAC test case for {method} {route.path}"
+            is_public, allowed_roles = _extract_required_roles(route)
+            if is_public:
+                continue
 
-            base_path = case.get("path", route.path.replace("{event_id}", str(event_id)))
-            payload = case.get("json")
-            files = case.get("files")
+            for method in route.methods:
+                if method in ("HEAD", "OPTIONS"):
+                    continue
+                case = endpoint_cases.get((method, route.path))
+                assert case is not None, f"Missing RBAC test case for {method} {route.path}"
 
-            # 1. Anonymous caller -> 401
-            anon_resp = await client.request(method, base_path, json=payload, files=files)
-            assert anon_resp.status_code == 401, f"{method} {base_path} allowed anonymous"
-
-            # 2. Disallowed roles -> 403; Allowed roles -> expected 2xx
-            for role in (UserRole.ADMIN, UserRole.USER, UserRole.VIEWER):
-                tok = tokens[role]
-                if (method, route.path) == ("POST", "/api/v1/auth/logout"):
-                    cred_map = {
-                        UserRole.ADMIN: (settings.seed_admin_email, settings.seed_admin_password),
-                        UserRole.USER: (settings.seed_user_email, settings.seed_user_password),
-                        UserRole.VIEWER: (
-                            settings.seed_viewer_email,
-                            settings.seed_viewer_password,
-                        ),
-                    }
-                    tok = await login(*cred_map[role])
-
-                req_path = base_path
-                if case.get("dynamic_event") and str(role) in allowed_roles:
-                    fresh_id = await make_fresh_event(tok)
-                    req_path = route.path.replace("{event_id}", str(fresh_id))
-
-                resp = await client.request(
-                    method,
-                    req_path,
-                    json=payload,
-                    files=files,
-                    headers={"Authorization": f"Bearer {tok}"},
+                base_path = case.get(
+                    "path",
+                    route.path.replace("{event_id}", str(event_id)).replace("{order_id}", sample_order_id),
                 )
-                if str(role) not in allowed_roles:
-                    assert resp.status_code == 403, f"{role} should get 403 on {method} {req_path}"
-                else:
-                    assert resp.status_code in case["expected_ok"], (
-                        f"{role} got {resp.status_code} on {method} {req_path}: {resp.text}"
+                payload = case.get("json")
+                files = case.get("files")
+
+                # 1. Anonymous caller -> 401
+                anon_resp = await client.request(method, base_path, json=payload, files=files)
+                assert anon_resp.status_code == 401, f"{method} {base_path} allowed anonymous"
+
+                # 2. Disallowed roles -> 403; Allowed roles -> expected 2xx
+                for role in (UserRole.ADMIN, UserRole.USER, UserRole.VIEWER):
+                    tok = tokens[role]
+                    if (method, route.path) == ("POST", "/api/v1/auth/logout"):
+                        cred_map = {
+                            UserRole.ADMIN: (settings.seed_admin_email, settings.seed_admin_password),
+                            UserRole.USER: (settings.seed_user_email, settings.seed_user_password),
+                            UserRole.VIEWER: (
+                                settings.seed_viewer_email,
+                                settings.seed_viewer_password,
+                            ),
+                        }
+                        tok = await login(*cred_map[role])
+
+                    req_path = base_path
+                    if case.get("dynamic_event") and str(role) in allowed_roles:
+                        fresh_id = await make_fresh_event(tok)
+                        req_path = route.path.replace("{event_id}", str(fresh_id))
+                    elif case.get("dynamic_order") and str(role) in allowed_roles:
+                        fresh_oid = await make_fresh_order(tok)
+                        req_path = route.path.replace("{order_id}", fresh_oid)
+
+                    resp = await client.request(
+                        method,
+                        req_path,
+                        json=payload,
+                        files=files,
+                        headers={"Authorization": f"Bearer {tok}"},
                     )
+                    if str(role) not in allowed_roles:
+                        assert resp.status_code == 403, f"{role} should get 403 on {method} {req_path}"
+                    else:
+                        assert resp.status_code in case["expected_ok"], (
+                            f"{role} got {resp.status_code} on {method} {req_path}: {resp.text}"
+                        )
 
 
 @pytest.mark.asyncio

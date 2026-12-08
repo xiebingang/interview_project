@@ -36,6 +36,7 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-Admin1234!}
       SEED_USER_EMAIL: ${SEED_USER_EMAIL:-user@example.com}
@@ -68,6 +69,7 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret}
     volumes:
       - import_uploads:/tmp/imports
     depends_on:
@@ -100,6 +102,7 @@ services:
     environment:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PAYMENT_WEBHOOK_CALLBACK_URL: ${PAYMENT_WEBHOOK_CALLBACK_URL:-http://nginx/api/v1/payments/webhook}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret}
       PAYMENT_DEFAULT_DELAY_MS: ${PAYMENT_DEFAULT_DELAY_MS:-200}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]

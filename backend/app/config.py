@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     import_max_rows: int = 100_000
 
     payment_service_url: str = "http://mock-payment:8001"
+    payment_webhook_secret: str = "dev-webhook-secret"
 
     seed_admin_email: str = "admin@example.com"
     seed_admin_password: str = "Admin1234!"

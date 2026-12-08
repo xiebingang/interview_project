@@ -1,12 +1,19 @@
-"""Mock payment service with unified X-Request-Id propagation and Redis Streams logging."""
+"""Mock payment service with async HMAC-signed webhook callbacks and Redis Streams logging."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
 import logging
 import os
+from typing import Literal
 import uuid
 
 from fastapi import FastAPI, Request, Response
+import httpx
+from pydantic import BaseModel, Field
 import redis.asyncio as aioredis
 
 logging.basicConfig(
@@ -17,6 +24,15 @@ logger = logging.getLogger("mock-payment")
 
 LOG_STREAM_KEY = "logs:stream"
 _redis: aioredis.Redis | None = None
+
+
+class CreatePaymentRequest(BaseModel):
+    """Payment initiation payload sent by the ticketing API."""
+
+    order_id: str
+    amount: int = Field(ge=0)
+    simulate_result: Literal["success", "fail"] = "success"
+    delay_ms: int | None = Field(default=None, ge=0, le=10000)
 
 
 @asynccontextmanager
@@ -32,7 +48,7 @@ async def lifespan(app: FastAPI):
         _redis = None
 
 
-app = FastAPI(title="Mock Payment Service", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Mock Payment Service", version="0.2.0", lifespan=lifespan)
 
 
 async def emit_stream_log(
@@ -91,6 +107,94 @@ async def request_id_middleware(request: Request, call_next) -> Response:
         message=f"{request.method} {request.url.path} -> {response.status_code}",
     )
     return response
+
+
+async def _send_webhook_callback(
+    *,
+    order_id: str,
+    payment_id: str,
+    status: str,
+    delay_ms: int,
+    request_id: str,
+) -> None:
+    """Deliver an HMAC-signed webhook callback after the simulated payment delay."""
+    if delay_ms > 0:
+        await asyncio.sleep(delay_ms / 1000.0)
+
+    callback_url = os.getenv(
+        "PAYMENT_WEBHOOK_CALLBACK_URL",
+        "http://nginx/api/v1/payments/webhook",
+    )
+    secret = os.getenv("PAYMENT_WEBHOOK_SECRET", "dev-webhook-secret")
+    body = json.dumps(
+        {
+            "order_id": order_id,
+            "payment_id": payment_id,
+            "status": status,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    signature = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                callback_url,
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Webhook-Signature": signature,
+                    "X-Request-Id": request_id,
+                },
+            )
+            await emit_stream_log(
+                request_id=request_id,
+                method="POST",
+                path=callback_url,
+                status_code=resp.status_code,
+                message=f"Webhook delivered order_id={order_id} status={status} http={resp.status_code}",
+            )
+    except Exception as exc:
+        logger.error("Webhook delivery failed for order_id=%s: %s", order_id, exc)
+        await emit_stream_log(
+            request_id=request_id,
+            method="POST",
+            path=callback_url,
+            status_code=0,
+            level="ERROR",
+            message=f"Webhook delivery failed order_id={order_id}: {exc}",
+        )
+
+
+@app.post("/payments", status_code=202)
+async def create_payment(
+    payload: CreatePaymentRequest,
+    request: Request,
+) -> dict[str, str]:
+    """Accept a payment request and schedule an async webhook callback."""
+    payment_id = f"pay_{uuid.uuid4().hex[:16]}"
+    delay_ms = (
+        payload.delay_ms
+        if payload.delay_ms is not None
+        else int(os.getenv("PAYMENT_DEFAULT_DELAY_MS", "200"))
+    )
+    request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+
+    asyncio.create_task(
+        _send_webhook_callback(
+            order_id=payload.order_id,
+            payment_id=payment_id,
+            status=payload.simulate_result,
+            delay_ms=delay_ms,
+            request_id=request_id,
+        )
+    )
+    return {
+        "payment_id": payment_id,
+        "order_id": payload.order_id,
+        "status": "ACCEPTED",
+    }
 
 
 @app.get("/health")
