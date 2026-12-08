@@ -3,17 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Live Seat Map & Booking — FlashTicket</title>
+  <title>Live Stadium Seat Map — FlashTicket</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @keyframes seatPulse {
+      0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.9); }
+      50% { transform: scale(1.15); box-shadow: 0 0 0 8px rgba(56, 189, 248, 0); }
+      100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+    .seat-pulse { animation: seatPulse 0.75s ease-out; }
+  </style>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
-  <header class="border-b border-slate-800 bg-slate-900/80 sticky top-0 z-10">
-    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+<body class="bg-slate-950 text-slate-100 min-h-screen pb-16">
+  <!-- Floating Interactive Toast Stack -->
+  <div id="toast-stack" class="fixed top-16 right-4 z-50 space-y-2 max-w-md w-full pointer-events-none"></div>
+
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-4">
-        <a href="/index.html" class="text-sm text-sky-400 hover:underline">&larr; Back to Events</a>
+        <a href="/index.html" class="text-sm text-sky-400 hover:underline">&larr; Events</a>
         <h1 id="event-header" class="text-base font-bold">Loading Event...</h1>
       </div>
-      <div class="flex items-center gap-3 text-xs font-mono">
+      <div class="flex items-center gap-2 text-xs font-mono">
+        <span id="role-badge" class="hidden px-2 py-1 rounded bg-indigo-900/70 text-indigo-200"></span>
         <span id="ws-badge" class="px-2 py-1 rounded bg-slate-800 text-slate-400">WS: Connecting</span>
         <span id="seq-badge" class="px-2 py-1 rounded bg-slate-900 border border-slate-800">seq: 0</span>
       </div>
@@ -21,7 +33,7 @@
   </header>
 
   <main class="max-w-6xl mx-auto px-4 py-6 grid lg:grid-cols-3 gap-6">
-    <!-- Left 2 Columns: Zone Tabs & Live Seat Grid -->
+    <!-- Left 2 Columns: Stadium-Style Real-Time Seat Map -->
     <section class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div id="zone-tabs" class="flex flex-wrap gap-2"></div>
@@ -33,34 +45,59 @@
         </div>
       </div>
 
-      <div id="toast" class="hidden p-2.5 rounded border text-xs font-mono"></div>
+      <!-- Live Per-Zone Availability Strip -->
+      <div id="zone-stats" class="grid grid-cols-3 gap-2 text-center text-xs font-mono">
+        <div class="p-2 rounded bg-emerald-950/50 border border-emerald-900 text-emerald-300">Available: <b id="cnt-avail">0</b></div>
+        <div class="p-2 rounded bg-amber-950/50 border border-amber-900 text-amber-300">Locked: <b id="cnt-locked">0</b></div>
+        <div class="p-2 rounded bg-rose-950/50 border border-rose-900 text-rose-300">Sold: <b id="cnt-sold">0</b></div>
+      </div>
 
-      <!-- Bounded viewport grid (renders current zone page in O(1) Map lookup) -->
-      <div id="seat-grid" class="grid grid-cols-8 sm:grid-cols-10 md:grid-cols-12 gap-1.5 max-h-[460px] overflow-y-auto p-2 bg-slate-950 rounded-lg border border-slate-800"></div>
+      <!-- Stadium Stage Banner -->
+      <div class="w-full py-2.5 rounded-t-3xl bg-gradient-to-b from-sky-900/60 to-slate-950 border border-sky-800/50 text-center text-xs tracking-[0.35em] font-bold text-sky-300 uppercase">
+        MAIN STAGE
+      </div>
+
+      <!-- Row-Grouped Interactive Seat Map -->
+      <div id="seat-rows" class="space-y-2.5 max-h-[430px] overflow-y-auto p-3 bg-slate-950 rounded-b-xl border border-slate-800"></div>
 
       <div class="flex items-center justify-between text-xs text-slate-400">
         <span id="seat-count-label">0 seats loaded</span>
         <button id="btn-more-seats" onclick="loadSeats(false)" class="hidden px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200">Load More Seats</button>
       </div>
+
+      <!-- Live WebSocket Event Ticker -->
+      <div class="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1.5">
+        <div class="text-[11px] font-semibold text-sky-400 uppercase tracking-wider">Live WebSocket Event Stream (Multi-Replica Sync)</div>
+        <div id="ws-ticker" class="text-[11px] font-mono text-slate-400 max-h-24 overflow-y-auto space-y-1">
+          <div>Waiting for live seat changes... (Open this event in 2 tabs to see instant sync!)</div>
+        </div>
+      </div>
     </section>
 
     <!-- Right Column: Booking Controls & My Orders -->
     <aside class="space-y-6">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <div id="viewer-banner" class="hidden bg-indigo-950/60 border border-indigo-800 rounded-xl p-4 text-xs text-indigo-200">
+        <b>Read-Only Viewer Mode:</b> You can watch the live real-time seat map and download reports, but booking is restricted to User & Admin roles.
+      </div>
+
+      <div id="booking-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
         <h2 class="text-sm font-semibold">Book Tickets (Max 4 per Event)</h2>
 
-        <!-- Specific selection -->
+        <!-- Specific Seat Selection -->
         <div class="space-y-2 text-xs">
-          <div class="text-slate-400">Selected Seats (<span id="sel-count">0</span>/4):</div>
-          <div id="sel-list" class="font-mono text-sky-300 min-h-[20px]">Click available seats on the map</div>
-          <button onclick="bookSelectedSeats()" class="w-full py-2 rounded bg-sky-600 hover:bg-sky-500 font-medium text-sm">Lock Selected Seats</button>
+          <div class="flex items-center justify-between text-slate-400">
+            <span>Selected Seats (<span id="sel-count">0</span>/4)</span>
+            <span id="sel-estimate" class="font-mono text-emerald-300"></span>
+          </div>
+          <div id="sel-list" class="font-mono text-sky-300 min-h-[20px]">Click green seats on the map</div>
+          <button onclick="bookSelectedSeats(this)" class="w-full py-2 rounded bg-sky-600 hover:bg-sky-500 font-medium text-sm">Lock Selected Seats</button>
         </div>
 
         <hr class="border-slate-800" />
 
-        <!-- Auto-allocation by zone -->
+        <!-- Auto-Allocation by Zone -->
         <div class="space-y-2 text-xs">
-          <div class="text-slate-400 font-medium">Or Auto-Allocate Best Available in Zone</div>
+          <div class="text-slate-400 font-medium">Or Auto-Allocate Best Available (DB SKIP LOCKED)</div>
           <div class="flex gap-2">
             <select id="auto-zone" class="flex-1 bg-slate-950 border border-slate-800 rounded px-2 py-1.5"></select>
             <select id="auto-qty" class="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1.5">
@@ -70,18 +107,24 @@
               <option value="4">4x</option>
             </select>
           </div>
-          <button onclick="bookAutoAllocate()" class="w-full py-2 rounded bg-indigo-600 hover:bg-indigo-500 font-medium text-sm">Auto-Allocate Seats</button>
+          <button onclick="bookAutoAllocate(this)" class="w-full py-2 rounded bg-indigo-600 hover:bg-indigo-500 font-medium text-sm">Auto-Allocate Seats</button>
         </div>
       </div>
 
-      <!-- My Orders for this Event -->
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <!-- My Orders Panel -->
+      <div id="orders-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
         <div class="flex items-center justify-between">
-          <h2 class="text-sm font-semibold">My Orders</h2>
+          <h2 class="text-sm font-semibold">My Orders (5% Fee Included)</h2>
           <button onclick="loadOrders()" class="text-xs text-sky-400 hover:underline">Refresh</button>
         </div>
         <div id="orders-list" class="space-y-3 text-xs"></div>
       </div>
+
+      <!-- Last API Response Inspector -->
+      <details class="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs font-mono">
+        <summary class="cursor-pointer text-slate-300 select-none">Last API Response (<span id="inspector-meta" class="text-slate-500">idle</span>)</summary>
+        <pre id="inspector-body" class="mt-2 bg-slate-950 p-2.5 rounded border border-slate-800 text-slate-300 max-h-48 overflow-auto">{}</pre>
+      </details>
     </aside>
   </main>
 
@@ -91,23 +134,37 @@
     const token = localStorage.getItem('jwt_token');
     if (!token || !eventId) location.href = '/index.html';
 
+    let currentUser = null;
     let eventData = null;
     let activeZone = '';
     let seatCursor = null;
     let lastSeq = 0;
     let ws = null;
-
-    // O(1) DOM lookup map: seatId -> { data, el }
+    const zonePrices = new Map();
     const seatDomMap = new Map();
+    const rowContainers = new Map();
     const selectedSeats = new Map();
+    let activeOrders = [];
 
-    function showToast(msg, isError = false) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.className = `p-2.5 rounded border text-xs font-mono ${
-        isError ? 'bg-red-950/60 border-red-800 text-red-200' : 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
-      }`;
-      el.classList.remove('hidden');
+    function showToast(title, detail = '', tone = 'ok', reqId = '') {
+      const stack = document.getElementById('toast-stack');
+      const card = document.createElement('div');
+      const colors = {
+        ok: 'bg-emerald-950/95 border-emerald-700 text-emerald-100',
+        warn: 'bg-amber-950/95 border-amber-700 text-amber-100',
+        err: 'bg-rose-950/95 border-rose-700 text-rose-100',
+      };
+      card.className = `pointer-events-auto p-3 rounded-lg border shadow-xl text-xs space-y-1 ${colors[tone] || colors.ok}`;
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold">${title}</span>
+          <button onclick="this.parentElement.parentElement.remove()" class="opacity-60 hover:opacity-100">&times;</button>
+        </div>
+        ${detail ? `<div class="opacity-90">${detail}</div>` : ''}
+        ${reqId ? `<div class="font-mono text-[10px] opacity-80">req_id: ${reqId.slice(0, 12)}... <button onclick="navigator.clipboard?.writeText('${reqId}')" class="underline ml-1">Copy</button></div>` : ''}
+      `;
+      stack.prepend(card);
+      setTimeout(() => card.remove(), 5000);
     }
 
     async function api(path, opts = {}) {
@@ -117,58 +174,134 @@
         headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(opts.json);
       }
-      return fetch(path, { ...opts, headers });
+      const method = opts.method || 'GET';
+      const t0 = performance.now();
+      const res = await fetch(path, { ...opts, headers });
+      const elapsed = performance.now() - t0;
+      const reqId = res.headers.get('X-Request-Id') || '';
+      const data = res.status === 204 ? {} : await res.clone().json().catch(() => ({}));
+      document.getElementById('inspector-meta').textContent = `${method} ${res.status} (${elapsed.toFixed(0)}ms)`;
+      document.getElementById('inspector-body').textContent = JSON.stringify(data, null, 2);
+      if (reqId) {
+        const recent = JSON.parse(localStorage.getItem('recent_req_ids') || '[]');
+        recent.unshift({ id: reqId, label: `${method} ${path.split('?')[0]} (${res.status})` });
+        localStorage.setItem('recent_req_ids', JSON.stringify(recent.slice(0, 10)));
+      }
+      return { res, data, reqId };
+    }
+
+    async function withLoading(btn, label, fn) {
+      if (!btn) return fn();
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = label;
+      btn.classList.add('opacity-60');
+      try { return await fn(); } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+        btn.classList.remove('opacity-60');
+      }
     }
 
     function seatButtonClass(seat) {
-      if (selectedSeats.has(seat.id)) return 'bg-sky-600 ring-2 ring-sky-300 text-white';
+      if (selectedSeats.has(seat.id)) return 'bg-sky-600 ring-2 ring-sky-300 text-white font-bold';
       if (seat.status === 'AVAILABLE') return 'bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer';
-      if (seat.status === 'LOCKED') return 'bg-amber-600 text-slate-950 cursor-not-allowed opacity-85';
-      return 'bg-rose-800 text-rose-200 cursor-not-allowed opacity-75';
+      if (seat.status === 'LOCKED') return 'bg-amber-500 text-slate-950 font-semibold cursor-not-allowed';
+      return 'bg-rose-800 text-rose-200 cursor-not-allowed opacity-80';
     }
 
-    function applySeatStatus(seatId, newStatus) {
+    function updateZoneCounters() {
+      let avail = 0, locked = 0, sold = 0;
+      for (const { data } of seatDomMap.values()) {
+        if (data.status === 'AVAILABLE') avail++;
+        else if (data.status === 'LOCKED') locked++;
+        else sold++;
+      }
+      document.getElementById('cnt-avail').textContent = avail;
+      document.getElementById('cnt-locked').textContent = locked;
+      document.getElementById('cnt-sold').textContent = sold;
+    }
+
+    function applySeatStatus(seatId, newStatus, animate = false) {
       const entry = seatDomMap.get(seatId);
       if (!entry) return;
       entry.data.status = newStatus;
       if (newStatus !== 'AVAILABLE') selectedSeats.delete(seatId);
-      entry.el.className = `p-1.5 rounded text-[10px] font-mono text-center transition ${seatButtonClass(entry.data)}`;
+      entry.el.className = `w-10 h-9 rounded-md text-[11px] font-mono flex items-center justify-center transition ${seatButtonClass(entry.data)}`;
+      if (animate) {
+        entry.el.classList.remove('seat-pulse');
+        void entry.el.offsetWidth;
+        entry.el.classList.add('seat-pulse');
+      }
+      updateZoneCounters();
       renderSelectionSummary();
+    }
+
+    function appendTicker(text) {
+      const el = document.getElementById('ws-ticker');
+      const line = document.createElement('div');
+      line.textContent = `[${new Date().toTimeString().slice(0, 8)}] ${text}`;
+      line.className = 'text-sky-300';
+      el.prepend(line);
+      while (el.children.length > 25) el.lastChild.remove();
     }
 
     function renderSelectionSummary() {
       document.getElementById('sel-count').textContent = selectedSeats.size;
-      const labels = Array.from(selectedSeats.values()).map(s => `${s.zone_code}-${s.row_label}-${s.seat_number}`);
-      document.getElementById('sel-list').textContent = labels.length ? labels.join(', ') : 'Click available seats on the map';
+      const list = Array.from(selectedSeats.values());
+      const labels = list.map(s => `${s.zone_code}-${s.row_label}${s.seat_number}`);
+      document.getElementById('sel-list').textContent = labels.length ? labels.join(', ') : 'Click green seats on the map';
+      if (list.length) {
+        const sub = list.reduce((acc, s) => acc + (zonePrices.get(s.zone_code) || 0), 0);
+        const fee = Math.round(sub * 0.05);
+        document.getElementById('sel-estimate').textContent = `Est. $${sub + fee} (incl. $${fee} fee)`;
+      } else {
+        document.getElementById('sel-estimate').textContent = '';
+      }
     }
 
     async function initPage() {
-      const res = await api(`/api/v1/events/${eventId}`);
+      const meRes = await api('/api/v1/auth/me');
+      if (!meRes.res.ok) { location.href = '/index.html'; return; }
+      currentUser = meRes.data;
+      const rb = document.getElementById('role-badge');
+      rb.textContent = currentUser.role.toUpperCase();
+      rb.classList.remove('hidden');
+
+      if (currentUser.role === 'viewer') {
+        document.getElementById('viewer-banner').classList.remove('hidden');
+        document.getElementById('booking-panel').classList.add('hidden');
+        document.getElementById('orders-panel').classList.add('hidden');
+      }
+
+      const { res, data } = await api(`/api/v1/events/${eventId}`);
       if (!res.ok) { location.href = '/index.html'; return; }
-      eventData = await res.json();
+      eventData = data;
       document.getElementById('event-header').textContent = `#${eventData.id} ${eventData.title} (${eventData.status})`;
 
       const tabs = document.getElementById('zone-tabs');
       const autoZone = document.getElementById('auto-zone');
       activeZone = eventData.zones[0]?.code || '';
+      eventData.zones.forEach(z => zonePrices.set(z.code, z.price));
 
       tabs.innerHTML = eventData.zones.map(z => `
-        <button onclick="switchZone('${z.code}')" id="tab-${z.code}" class="px-3 py-1 rounded text-xs font-medium border border-slate-700">
-          ${z.code} ($${z.price})
+        <button onclick="switchZone('${z.code}')" id="tab-${z.code}" class="px-3 py-1.5 rounded text-xs font-medium border border-slate-700 hover:border-sky-500 transition">
+          ${z.code} · $${z.price}
         </button>
       `).join('');
       autoZone.innerHTML = eventData.zones.map(z => `<option value="${z.code}">${z.code} ($${z.price})</option>`).join('');
 
       await switchZone(activeZone);
       connectWebSocket();
-      await loadOrders();
+      if (currentUser.role !== 'viewer') await loadOrders();
+      setInterval(renderCountdowns, 1000);
     }
 
     async function switchZone(zoneCode) {
       activeZone = zoneCode;
-      document.querySelectorAll('#zone-tabs button').forEach(b => b.classList.remove('bg-sky-600'));
+      document.querySelectorAll('#zone-tabs button').forEach(b => b.classList.remove('bg-sky-600', 'border-sky-500'));
       const activeBtn = document.getElementById(`tab-${zoneCode}`);
-      if (activeBtn) activeBtn.classList.add('bg-sky-600');
+      if (activeBtn) activeBtn.classList.add('bg-sky-600', 'border-sky-500');
       await loadSeats(true);
     }
 
@@ -176,13 +309,13 @@
       if (reset) {
         seatCursor = null;
         seatDomMap.clear();
-        document.getElementById('seat-grid').innerHTML = '';
+        rowContainers.clear();
+        document.getElementById('seat-rows').innerHTML = '';
       }
       const q = new URLSearchParams({ zone_code: activeZone, limit: '240' });
       if (seatCursor) q.set('cursor', seatCursor);
 
-      const res = await api(`/api/v1/events/${eventId}/seats?${q}`);
-      const data = await res.json();
+      const { res, data } = await api(`/api/v1/events/${eventId}/seats?${q}`);
       if (!res.ok) return;
 
       if (data.last_seq > lastSeq) {
@@ -192,33 +325,55 @@
       seatCursor = data.next_cursor;
       document.getElementById('btn-more-seats').classList.toggle('hidden', !seatCursor);
 
-      const grid = document.getElementById('seat-grid');
+      const rowsBox = document.getElementById('seat-rows');
+      if (!data.items.length && reset) {
+        rowsBox.innerHTML = '<div class="text-xs text-slate-500 text-center py-8">No seats imported in this zone yet.</div>';
+      }
+
       for (const s of data.items) {
+        let rowGrid = rowContainers.get(s.row_label);
+        if (!rowGrid) {
+          const rowWrap = document.createElement('div');
+          rowWrap.className = 'flex items-center gap-3';
+          const lbl = document.createElement('div');
+          lbl.className = 'w-14 text-right text-[11px] font-mono text-slate-400 shrink-0';
+          lbl.textContent = `Row ${s.row_label}`;
+          rowGrid = document.createElement('div');
+          rowGrid.className = 'flex flex-wrap gap-1.5';
+          rowWrap.appendChild(lbl);
+          rowWrap.appendChild(rowGrid);
+          rowsBox.appendChild(rowWrap);
+          rowContainers.set(s.row_label, rowGrid);
+        }
+
         const btn = document.createElement('button');
-        btn.textContent = `${s.row_label}-${s.seat_number}`;
-        btn.title = `${s.zone_code} Row ${s.row_label} Seat ${s.seat_number}`;
-        btn.className = `p-1.5 rounded text-[10px] font-mono text-center transition ${seatButtonClass(s)}`;
+        btn.textContent = s.seat_number;
+        btn.title = `${s.zone_code} Row ${s.row_label} Seat ${s.seat_number} (${s.status})`;
+        btn.className = `w-10 h-9 rounded-md text-[11px] font-mono flex items-center justify-center transition ${seatButtonClass(s)}`;
         btn.onclick = () => toggleSeat(s.id);
-        grid.appendChild(btn);
+        rowGrid.appendChild(btn);
         seatDomMap.set(s.id, { data: s, el: btn });
       }
+      updateZoneCounters();
       document.getElementById('seat-count-label').textContent = `${seatDomMap.size} seats shown in zone ${activeZone}`;
     }
 
     function toggleSeat(seatId) {
+      if (currentUser?.role === 'viewer') return;
       const entry = seatDomMap.get(seatId);
-      if (!entry || entry.data.status !== 'AVAILABLE') return;
+      if (!entry || entry.data.status !== 'AVAILABLE') {
+        return showToast('Seat Unavailable', `Seat is currently ${entry?.data.status || 'unavailable'}`, 'warn');
+      }
       if (selectedSeats.has(seatId)) {
         selectedSeats.delete(seatId);
       } else {
-        if (selectedSeats.size >= 4) return showToast('Max 4 seats per order', true);
+        if (selectedSeats.size >= 4) return showToast('Limit Reached', 'Maximum 4 seats per order', 'warn');
         selectedSeats.set(seatId, entry.data);
       }
-      entry.el.className = `p-1.5 rounded text-[10px] font-mono text-center transition ${seatButtonClass(entry.data)}`;
+      entry.el.className = `w-10 h-9 rounded-md text-[11px] font-mono flex items-center justify-center transition ${seatButtonClass(entry.data)}`;
       renderSelectionSummary();
     }
 
-    // Subscribe-before-catchup WebSocket with automatic seq gap resync & slow-client reconnect
     function connectWebSocket() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const badge = document.getElementById('ws-badge');
@@ -237,19 +392,20 @@
           return;
         }
         if (msg.type === 'seat_update') {
-          // Detect missed sequence gap (Q4.2) and replay missing deltas from PostgreSQL
           if (msg.seq > lastSeq + 1) {
+            appendTicker(`Gap detected (got seq #${msg.seq}, expected #${lastSeq + 1}) -> resyncing...`);
             await resyncAfterSeq(lastSeq);
           } else if (msg.seq === lastSeq + 1) {
-            for (const sid of msg.seat_ids) applySeatStatus(sid, msg.status);
+            for (const sid of msg.seat_ids) applySeatStatus(sid, msg.status, true);
             lastSeq = msg.seq;
             document.getElementById('seq-badge').textContent = `seq: ${lastSeq}`;
+            appendTicker(`seq #${msg.seq} · ${msg.seat_ids.length} seat(s) -> ${msg.status} (order ${String(msg.order_id || '').slice(0, 8)})`);
           }
-          await loadOrders();
+          if (currentUser?.role !== 'viewer') await loadOrders();
         }
       };
 
-      ws.onclose = async (ev) => {
+      ws.onclose = (ev) => {
         badge.textContent = `WS: Closed (${ev.code})`;
         badge.className = 'px-2 py-1 rounded bg-amber-900/70 text-amber-300';
         if (ev.code === 4001) {
@@ -257,66 +413,67 @@
           location.href = '/index.html';
           return;
         }
-        // Code 4000 (slow consumer) or transient drop -> resync and reconnect
         setTimeout(() => connectWebSocket(), 1200);
       };
     }
 
     async function resyncAfterSeq(seq) {
-      const res = await api(`/api/v1/events/${eventId}/seat-events?after_seq=${seq}`);
+      const { res, data: deltas } = await api(`/api/v1/events/${eventId}/seat-events?after_seq=${seq}`);
       if (!res.ok) return;
-      const deltas = await res.json();
       for (const d of deltas) {
-        for (const sid of d.seat_ids) applySeatStatus(sid, d.status);
+        for (const sid of d.seat_ids) applySeatStatus(sid, d.status, true);
         if (d.seq > lastSeq) lastSeq = d.seq;
+        appendTicker(`resync seq #${d.seq} · ${d.seat_ids.length} seat(s) -> ${d.status}`);
       }
       document.getElementById('seq-badge').textContent = `seq: ${lastSeq}`;
     }
 
-    async function bookSelectedSeats() {
-      if (!selectedSeats.size) return showToast('Select 1-4 seats first', true);
-      const seatIds = Array.from(selectedSeats.keys());
-      const idemKey = crypto.randomUUID();
-      const res = await api('/api/v1/orders', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idemKey },
-        json: { event_id: eventId, seat_ids: seatIds }
+    async function bookSelectedSeats(btn) {
+      if (!selectedSeats.size) return showToast('Select Seats First', 'Click 1–4 green seats on the map.', 'warn');
+      await withLoading(btn, 'Locking Seats...', async () => {
+        const seatIds = Array.from(selectedSeats.keys());
+        const { res, data, reqId } = await api('/api/v1/orders', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          json: { event_id: eventId, seat_ids: seatIds }
+        });
+        if (!res.ok) return showToast(`Booking Rejected (${res.status})`, data.error?.message || '', res.status === 409 ? 'warn' : 'err', reqId);
+        selectedSeats.clear();
+        renderSelectionSummary();
+        showToast('Seats Locked (201)', `Order #${data.id.slice(0, 8)} · Total $${data.total_amount} (incl. $${data.service_fee} 5% fee)`, 'ok', reqId);
+        await loadOrders();
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Booking failed', true);
-      selectedSeats.clear();
-      renderSelectionSummary();
-      showToast(`Order ${data.id.slice(0, 8)} locked! Total $${data.total_amount} (incl. $${data.service_fee} 5% fee)`);
-      await loadOrders();
     }
 
-    async function bookAutoAllocate() {
-      const zone_code = document.getElementById('auto-zone').value;
-      const quantity = parseInt(document.getElementById('auto-qty').value, 10);
-      const res = await api('/api/v1/orders', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
-        json: { event_id: eventId, zone_code, quantity }
+    async function bookAutoAllocate(btn) {
+      await withLoading(btn, 'Allocating...', async () => {
+        const zone_code = document.getElementById('auto-zone').value;
+        const quantity = parseInt(document.getElementById('auto-qty').value, 10);
+        const { res, data, reqId } = await api('/api/v1/orders', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          json: { event_id: eventId, zone_code, quantity }
+        });
+        if (!res.ok) return showToast(`Auto-Alloc Rejected (${res.status})`, data.error?.message || '', res.status === 409 ? 'warn' : 'err', reqId);
+        const assigned = data.items.map(i => `${i.zone_code}-${i.row_label}${i.seat_number}`).join(', ');
+        showToast('Auto-Allocated (201)', `Assigned ${assigned} · Total $${data.total_amount}`, 'ok', reqId);
+        await loadOrders();
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Auto-allocation failed', true);
-      showToast(`Auto-allocated ${quantity} seat(s)! Total $${data.total_amount}`);
-      await loadOrders();
     }
 
     async function loadOrders() {
-      const res = await api(`/api/v1/orders?event_id=${eventId}`);
+      const { res, data: orders } = await api(`/api/v1/orders?event_id=${eventId}`);
       if (!res.ok) return;
-      const orders = await res.json();
+      activeOrders = orders;
       const el = document.getElementById('orders-list');
       if (!orders.length) {
-        el.innerHTML = '<div class="text-slate-500">No orders for this event yet.</div>';
+        el.innerHTML = '<div class="text-slate-500">No orders yet. Lock seats above to begin!</div>';
         return;
       }
       el.innerHTML = orders.map(o => {
-        const seats = o.items.map(i => `${i.zone_code}-${i.row_label}-${i.seat_number}`).join(', ');
+        const seats = o.items.map(i => `${i.zone_code}-${i.row_label}${i.seat_number}`).join(', ');
         return `
-          <div class="p-3 rounded bg-slate-950 border border-slate-800 space-y-2">
+          <div class="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
             <div class="flex items-center justify-between">
               <span class="font-mono text-slate-300">#${o.id.slice(0, 8)}</span>
               <span class="px-1.5 py-0.5 rounded font-mono text-[10px] ${
@@ -325,38 +482,54 @@
               }">${o.status}</span>
             </div>
             <div class="text-slate-400">${seats}</div>
-            <div class="font-mono text-slate-200">Subtotal $${o.subtotal} + Fee $${o.service_fee} = <b>$${o.total_amount}</b></div>
+            <div class="font-mono text-slate-200">Subtotal $${o.subtotal} + 5% Fee $${o.service_fee} = <b>$${o.total_amount}</b></div>
             ${o.status === 'PENDING_PAYMENT' ? `
+              <div class="text-[11px] font-mono text-amber-300" data-expires="${o.expires_at}">Lock TTL: calculating...</div>
               <div class="flex gap-1.5 pt-1">
-                <button onclick="payOrder('${o.id}','success')" class="flex-1 py-1 rounded bg-emerald-700 hover:bg-emerald-600 font-medium">Pay (Success)</button>
-                <button onclick="payOrder('${o.id}','fail')" class="py-1 px-2 rounded bg-amber-800 hover:bg-amber-700" title="Simulate failed payment callback">Sim Fail</button>
-                <button onclick="cancelOrder('${o.id}')" class="py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-red-300">Cancel</button>
+                <button onclick="payOrder('${o.id}','success', this)" class="flex-1 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 font-medium">Pay (Success)</button>
+                <button onclick="payOrder('${o.id}','fail', this)" class="py-1.5 px-2 rounded bg-amber-800 hover:bg-amber-700" title="Simulate payment gateway failure">Sim Fail</button>
+                <button onclick="cancelOrder('${o.id}', this)" class="py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 text-rose-300">Cancel</button>
               </div>
             ` : ''}
           </div>
         `;
       }).join('');
+      renderCountdowns();
     }
 
-    async function payOrder(orderId, result) {
-      const res = await api(`/api/v1/orders/${orderId}/pay`, {
-        method: 'POST',
-        json: { simulate_result: result, delay_ms: 150 }
+    function renderCountdowns() {
+      document.querySelectorAll('[data-expires]').forEach(el => {
+        const diff = Math.max(0, Math.floor((new Date(el.dataset.expires) - Date.now()) / 1000));
+        const m = String(Math.floor(diff / 60)).padStart(2, '0');
+        const s = String(diff % 60).padStart(2, '0');
+        el.textContent = diff > 0 ? `Lock expires in ${m}:${s}` : 'Expired (awaiting worker sweep)';
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Payment initiation failed', true);
-      showToast(`Mock payment ${data.payment_id} initiated (${result}); awaiting webhook...`);
-      setTimeout(loadOrders, 450);
     }
 
-    async function cancelOrder(orderId) {
-      const res = await api(`/api/v1/orders/${orderId}/cancel`, { method: 'POST' });
-      if (!res.ok) {
-        const d = await res.json();
-        return showToast(d.error?.message || 'Cancel failed', true);
-      }
-      showToast(`Order ${orderId.slice(0, 8)} cancelled & seats released.`);
-      await loadOrders();
+    async function payOrder(orderId, result, btn) {
+      await withLoading(btn, 'Paying...', async () => {
+        const { res, data, reqId } = await api(`/api/v1/orders/${orderId}/pay`, {
+          method: 'POST',
+          json: { simulate_result: result, delay_ms: 150 }
+        });
+        if (!res.ok) return showToast(`Payment Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast(
+          `Payment Accepted (202)`,
+          `Mock payment ${data.payment_id} (${result}) -> awaiting async HMAC webhook...`,
+          result === 'success' ? 'ok' : 'warn',
+          reqId
+        );
+        setTimeout(loadOrders, 450);
+      });
+    }
+
+    async function cancelOrder(orderId, btn) {
+      await withLoading(btn, 'Cancelling...', async () => {
+        const { res, data, reqId } = await api(`/api/v1/orders/${orderId}/cancel`, { method: 'POST' });
+        if (!res.ok) return showToast(`Cancel Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast('Order Cancelled (200)', 'Locked seats released back to AVAILABLE and quota restored.', 'ok', reqId);
+        await loadOrders();
+      });
     }
 
     initPage();

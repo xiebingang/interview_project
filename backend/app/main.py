@@ -13,7 +13,7 @@ from app.logging_config import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.redis_client import close_redis, get_redis
 from app.routers import admin, auth, events, health, monitoring, orders, reports
-from app.seed import seed_default_users
+from app.seed import seed_default_users, seed_demo_data
 from app.services.metrics import metrics_collector
 from app.services.realtime import realtime_hub
 
@@ -46,6 +46,8 @@ async def lifespan(app: FastAPI):
     get_redis()
     async with async_session_factory() as session:
         await seed_default_users(session)
+        if settings.app_env != "test":
+            await seed_demo_data(session)
 
     flush_task: asyncio.Task | None = None
     if settings.app_env != "test":

@@ -7,14 +7,20 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
-  <header class="border-b border-slate-800 bg-slate-900/80 sticky top-0 z-10">
-    <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+<body class="bg-slate-950 text-slate-100 min-h-screen pb-16">
+  <!-- Floating Interactive Toast Stack -->
+  <div id="toast-stack" class="fixed top-16 right-4 z-50 space-y-2 max-w-md w-full pointer-events-none"></div>
+
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-20">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-4">
         <a href="/index.html" class="text-sm text-sky-400 hover:underline">&larr; Back to Events</a>
         <h1 class="text-base font-bold text-amber-400">Admin Real-Time Monitoring & Ops Console</h1>
       </div>
-      <span id="ws-status" class="text-xs font-mono px-2 py-1 rounded bg-slate-800 text-slate-400">WS: Connecting</span>
+      <div class="flex items-center gap-2 text-xs font-mono">
+        <span id="replica-badge" class="px-2 py-1 rounded bg-slate-800 text-sky-300">Replica: checking...</span>
+        <span id="ws-status" class="px-2 py-1 rounded bg-slate-800 text-slate-400">WS: Connecting</span>
+      </div>
     </div>
   </header>
 
@@ -68,20 +74,21 @@
       <div id="alerts-list" class="space-y-2 text-xs font-mono max-h-48 overflow-y-auto"></div>
     </section>
 
-    <!-- Cross-Service Request Log Tracer (Section 6.6) -->
+    <!-- Cross-Service Request Log Tracer (with Recent Request Quick-Pick Chips) -->
     <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
       <h2 class="text-sm font-semibold">Cross-Service Request Tracer (by X-Request-Id)</h2>
+      <div id="recent-req-chips" class="flex flex-wrap gap-1.5 text-[11px] font-mono"></div>
       <div class="flex gap-2 text-xs">
-        <input id="trace-req-id" placeholder="Paste request_id..." class="flex-1 bg-slate-950 border border-slate-800 rounded px-3 py-2 font-mono" />
-        <button onclick="searchLogs()" class="px-4 py-2 rounded bg-sky-600 hover:bg-sky-500 font-medium">Search Logs</button>
+        <input id="trace-req-id" placeholder="Paste or click a recent request_id above..." class="flex-1 bg-slate-950 border border-slate-800 rounded px-3 py-2 font-mono" />
+        <button onclick="searchLogs(this)" class="px-4 py-2 rounded bg-sky-600 hover:bg-sky-500 font-medium">Search Logs</button>
       </div>
-      <pre id="logs-output" class="bg-slate-950 border border-slate-800 rounded p-3 text-xs font-mono text-slate-300 max-h-48 overflow-auto">Enter a request_id to inspect its trace across api-1, api-2, worker, and mock-payment.</pre>
+      <pre id="logs-output" class="bg-slate-950 border border-slate-800 rounded p-3 text-xs font-mono text-slate-300 max-h-48 overflow-auto">Click any recent request_id chip above or paste one to trace it across api-1, api-2, worker, and mock-payment.</pre>
     </section>
 
-    <!-- User Role & Status Management (Section 6.6) -->
+    <!-- User Role & Status Management -->
     <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
       <div class="flex items-center justify-between">
-        <h2 class="text-sm font-semibold">User Management (Instant Token Invalidation)</h2>
+        <h2 class="text-sm font-semibold">User Management (Instant JWT & WebSocket Revocation)</h2>
         <button onclick="loadUsers()" class="text-xs text-sky-400 hover:underline">Refresh Users</button>
       </div>
       <div id="users-table" class="space-y-2 text-xs"></div>
@@ -92,6 +99,20 @@
     const token = localStorage.getItem('jwt_token');
     if (!token) location.href = '/index.html';
 
+    function showToast(title, detail = '', tone = 'ok') {
+      const stack = document.getElementById('toast-stack');
+      const card = document.createElement('div');
+      const colors = {
+        ok: 'bg-emerald-950/95 border-emerald-700 text-emerald-100',
+        warn: 'bg-amber-950/95 border-amber-700 text-amber-100',
+        err: 'bg-rose-950/95 border-rose-700 text-rose-100',
+      };
+      card.className = `pointer-events-auto p-3 rounded-lg border shadow-xl text-xs space-y-1 ${colors[tone] || colors.ok}`;
+      card.innerHTML = `<div class="font-semibold">${title}</div>${detail ? `<div class="opacity-90">${detail}</div>` : ''}`;
+      stack.prepend(card);
+      setTimeout(() => card.remove(), 4500);
+    }
+
     async function api(path, opts = {}) {
       const headers = opts.headers || {};
       headers['Authorization'] = `Bearer ${token}`;
@@ -99,7 +120,34 @@
         headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(opts.json);
       }
-      return fetch(path, { ...opts, headers });
+      const res = await fetch(path, { ...opts, headers });
+      const reqId = res.headers.get('X-Request-Id');
+      if (reqId) {
+        const recent = JSON.parse(localStorage.getItem('recent_req_ids') || '[]');
+        recent.unshift({ id: reqId, label: `${opts.method || 'GET'} ${path.split('?')[0]} (${res.status})` });
+        localStorage.setItem('recent_req_ids', JSON.stringify(recent.slice(0, 10)));
+        renderRecentChips();
+      }
+      return res;
+    }
+
+    function renderRecentChips() {
+      const box = document.getElementById('recent-req-chips');
+      const recent = JSON.parse(localStorage.getItem('recent_req_ids') || '[]');
+      if (!recent.length) {
+        box.innerHTML = '<span class="text-slate-500">Recent browser request IDs will appear here for 1-click tracing.</span>';
+        return;
+      }
+      box.innerHTML = recent.slice(0, 6).map(r => `
+        <button onclick="traceReq('${r.id}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">
+          ${r.label} · ${r.id.slice(0, 8)}
+        </button>
+      `).join('');
+    }
+
+    function traceReq(reqId) {
+      document.getElementById('trace-req-id').value = reqId;
+      searchLogs();
     }
 
     const MAX_POINTS = 60;
@@ -122,30 +170,30 @@
     }
 
     const rpsChart = makeChart('chart-rps', [
-      { label: 'RPS', data: [], borderColor: '#38bdf8', tension: 0.2 },
-      { label: 'WS Conns', data: [], borderColor: '#818cf8', tension: 0.2 }
+      { label: 'RPS', data: [], borderColor: '#38bdf8', tension: 0.25 },
+      { label: 'WS Conns', data: [], borderColor: '#818cf8', tension: 0.25 }
     ]);
     const latChart = makeChart('chart-lat', [
-      { label: 'p50', data: [], borderColor: '#34d399', tension: 0.2 },
-      { label: 'p95', data: [], borderColor: '#fbbf24', tension: 0.2 },
-      { label: 'p99', data: [], borderColor: '#f87171', tension: 0.2 }
+      { label: 'p50', data: [], borderColor: '#34d399', tension: 0.25 },
+      { label: 'p95', data: [], borderColor: '#fbbf24', tension: 0.25 },
+      { label: 'p99', data: [], borderColor: '#f87171', tension: 0.25 }
     ]);
     const errChart = makeChart('chart-err', [
-      { label: '5xx %', data: [], borderColor: '#fb7185', tension: 0.2 },
-      { label: 'Pay Fail %', data: [], borderColor: '#f59e0b', tension: 0.2 }
+      { label: '5xx %', data: [], borderColor: '#fb7185', tension: 0.25 },
+      { label: 'Pay Fail %', data: [], borderColor: '#f59e0b', tension: 0.25 }
     ]);
 
     function pushMetricPoint(pt) {
       const t = pt.ts_second.slice(11, 19);
       if (labels[labels.length - 1] === t) return;
       labels.push(t);
-      rpsChart.data.datasets[0].data.push(pt.rps);
-      rpsChart.data.datasets[1].data.push(pt.ws_connections);
-      latChart.data.datasets[0].data.push(pt.p50_ms);
-      latChart.data.datasets[1].data.push(pt.p95_ms);
-      latChart.data.datasets[2].data.push(pt.p99_ms);
-      errChart.data.datasets[0].data.push((pt.error_rate * 100).toFixed(1));
-      errChart.data.datasets[1].data.push((pt.payment_failure_rate * 100).toFixed(1));
+      rpsChart.data.datasets[0].data.push(Number(pt.rps));
+      rpsChart.data.datasets[1].data.push(Number(pt.ws_connections));
+      latChart.data.datasets[0].data.push(Number(pt.p50_ms));
+      latChart.data.datasets[1].data.push(Number(pt.p95_ms));
+      latChart.data.datasets[2].data.push(Number(pt.p99_ms));
+      errChart.data.datasets[0].data.push(Number((pt.error_rate * 100).toFixed(1)));
+      errChart.data.datasets[1].data.push(Number((pt.payment_failure_rate * 100).toFixed(1)));
 
       if (labels.length > MAX_POINTS) {
         labels.shift();
@@ -162,8 +210,16 @@
       document.getElementById('kpi-payfail').textContent = `${(pt.payment_failure_rate * 100).toFixed(1)}%`;
     }
 
+    async function checkReplicaHealth() {
+      const res = await fetch('/api/v1/health');
+      if (res.ok) {
+        const d = await res.json();
+        document.getElementById('replica-badge').textContent = `Served by: ${d.replica_id} (OK)`;
+      }
+    }
+
     async function loadInitialMetrics() {
-      const res = await api('/api/v1/monitoring/metrics?seconds=60');
+      const res = await api('/api/v1/monitoring/metrics?seconds=120');
       if (res.status === 401 || res.status === 403) { location.href = '/index.html'; return; }
       const data = await res.json();
       for (const pt of data.series) pushMetricPoint(pt);
@@ -193,7 +249,7 @@
       ws.onopen = () => {
         ws.send(JSON.stringify({ type: 'auth', token }));
         badge.textContent = 'WS: Streaming 1s';
-        badge.className = 'text-xs font-mono px-2 py-1 rounded bg-emerald-900/70 text-emerald-300';
+        badge.className = 'px-2 py-1 rounded bg-emerald-900/70 text-emerald-300';
       };
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data);
@@ -201,6 +257,7 @@
         if (msg.type === 'alert') {
           const box = document.getElementById('alerts-list');
           box.insertAdjacentHTML('afterbegin', renderAlertItem(msg.data));
+          showToast(`ALERT: ${msg.data.alert_type}`, msg.data.message, 'err');
         }
       };
       ws.onclose = () => {
@@ -216,10 +273,12 @@
       const rows = await res.json();
       const out = document.getElementById('logs-output');
       if (!res.ok || !rows.length) {
-        out.textContent = `No logs found for request_id=${reqId} (Worker flushes stream every ~1s).`;
+        out.textContent = `No logs found yet for request_id=${reqId} (Worker flushes Redis Stream every ~1s; retry in 1s).`;
+        showToast('Log Trace Empty', 'Try again in 1 second after Worker flushes.', 'warn');
         return;
       }
       out.textContent = rows.map(r => `${r.timestamp} [${r.service_name}] [${r.level}] ${r.message}`).join('\n');
+      showToast(`Found ${rows.length} Log Entries`, `Across services: ${[...new Set(rows.map(r => r.service_name))].join(', ')}`, 'ok');
     }
 
     async function loadUsers() {
@@ -243,18 +302,25 @@
 
     async function updateUser(uid, patch) {
       const res = await api(`/api/v1/admin/users/${uid}`, { method: 'PATCH', json: patch });
+      const d = await res.json();
       if (!res.ok) {
-        const d = await res.json();
-        alert(d.error?.message || 'Update failed');
+        showToast(`Blocked (${res.status})`, d.error?.message || 'Update failed', 'warn');
+      } else {
+        showToast(`User #${uid} Updated (200)`, `role=${d.role}, active=${d.is_active}, auth_v=${d.auth_version} (old tokens revoked)`, 'ok');
       }
       await loadUsers();
     }
 
     (async () => {
+      renderRecentChips();
+      await checkReplicaHealth();
       await loadInitialMetrics();
       await loadAlerts();
       await loadUsers();
       connectAdminWS();
+
+      const qReqId = new URLSearchParams(location.search).get('request_id');
+      if (qReqId) traceReq(qReqId);
     })();
   </script>
 </body>

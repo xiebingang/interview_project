@@ -103,7 +103,6 @@ make test-phase5   # Streaming Excel report (timezone, numeric cells, Section 4 
 
 ## Known Limitations & Future Improvements
 
-1. **Minimal Frontend Scope**: `PUT /events/{id}` (optimistic locking) and `DELETE /events/{id}` are implemented and fully tested at the API layer, but edit/delete buttons are omitted from the minimal `index.html` event cards.
-2. **External CDN Assets**: The static frontend loads Tailwind CSS and Chart.js from public CDNs; offline air-gapped environments would need locally vendored assets.
-3. **Single-Host Docker VM Bottleneck**: Under Scenario A (3,000 simultaneous VUs) on a 2-CPU / 2-GiB Docker VM, PostgreSQL's default `max_connections=100` and 2-core CPU saturation cause client queuing timeouts—production deployment would add PgBouncer + more DB/API cores.
-4. **Long-Term Retention**: `metrics_1s`, `service_logs`, and `seat_events` do not yet have automated table partitioning or TTL archival jobs.
+1. **External CDN Assets**: The static frontend loads Tailwind CSS and Chart.js from public CDNs; offline air-gapped environments would need locally vendored assets.
+2. **Single-Host Docker VM Bottleneck**: Under Scenario A (3,000 simultaneous VUs) on a 2-CPU / 2-GiB Docker VM, PostgreSQL's default `max_connections=100` and 2-core CPU saturation cause client queuing timeouts—production deployment would add PgBouncer + more DB/API cores.
+3. **Long-Term Retention**: `metrics_1s`, `service_logs`, and `seat_events` do not yet have automated table partitioning or TTL archival jobs.

@@ -3,79 +3,91 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Ticketing Platform — Events & Management</title>
+  <title>FlashTicket — Events & Management</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen">
+<body class="bg-slate-950 text-slate-100 min-h-screen pb-16">
+  <!-- Floating Interactive Toast Stack -->
+  <div id="toast-stack" class="fixed top-16 right-4 z-50 space-y-2 max-w-md w-full pointer-events-none"></div>
+
   <!-- Top Navbar -->
-  <header class="border-b border-slate-800 bg-slate-900/80 sticky top-0 z-10">
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-20">
     <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
       <div class="flex items-center gap-4">
         <a href="/index.html" class="text-lg font-bold text-sky-400">FlashTicket</a>
         <a href="/index.html" class="text-sm text-slate-200 hover:text-sky-300">Events</a>
         <a href="/admin.html" id="nav-admin" class="hidden text-sm text-amber-400 hover:text-amber-300 font-medium">Admin Monitor</a>
-        <a href="/docs" target="_blank" class="text-xs text-slate-400 hover:text-slate-200">API Docs (/docs)</a>
+        <a href="/docs" target="_blank" class="text-xs text-slate-400 hover:text-slate-200">Swagger /docs</a>
       </div>
       <div id="user-bar" class="flex items-center gap-3 text-sm"></div>
     </div>
   </header>
 
   <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
-    <!-- Status Toast -->
-    <div id="toast" class="hidden p-3 rounded-lg border text-sm font-mono"></div>
-
-    <!-- Auth Panel (shown when logged out) -->
+    <!-- Auth Panel -->
     <section id="auth-section" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-lg font-semibold">Sign In / Register</h2>
-          <p class="text-xs text-slate-400">Use one-click seeded test accounts or sign in manually.</p>
+          <p class="text-xs text-slate-400">4 demo events & 220 seats are pre-seeded. Pick a role to explore immediately.</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button onclick="quickLogin('admin@example.com','Admin1234!')" class="px-3 py-1.5 text-xs bg-amber-600 hover:bg-amber-500 rounded font-medium">1-Click Admin</button>
-          <button onclick="quickLogin('user@example.com','User1234!')" class="px-3 py-1.5 text-xs bg-sky-600 hover:bg-sky-500 rounded font-medium">1-Click User</button>
-          <button onclick="quickLogin('viewer@example.com','Viewer1234!')" class="px-3 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 rounded font-medium">1-Click Viewer</button>
+          <button onclick="quickLogin('admin@example.com','Admin1234!', this)" class="px-3 py-1.5 text-xs bg-amber-600 hover:bg-amber-500 rounded font-medium">1-Click Admin</button>
+          <button onclick="quickLogin('user@example.com','User1234!', this)" class="px-3 py-1.5 text-xs bg-sky-600 hover:bg-sky-500 rounded font-medium">1-Click User</button>
+          <button onclick="quickLogin('viewer@example.com','Viewer1234!', this)" class="px-3 py-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 rounded font-medium">1-Click Viewer</button>
         </div>
       </div>
       <div class="grid md:grid-cols-3 gap-3">
         <input id="auth-email" type="email" placeholder="Email" class="bg-slate-950 border border-slate-800 rounded px-3 py-2 text-sm" />
         <input id="auth-password" type="password" placeholder="Password (min 8 chars)" class="bg-slate-950 border border-slate-800 rounded px-3 py-2 text-sm" />
         <div class="flex gap-2">
-          <button onclick="doLogin()" class="flex-1 bg-sky-600 hover:bg-sky-500 rounded px-4 py-2 text-sm font-medium">Login</button>
-          <button onclick="doRegister()" class="flex-1 bg-slate-800 hover:bg-slate-700 rounded px-4 py-2 text-sm">Register</button>
+          <button onclick="doLogin(this)" class="flex-1 bg-sky-600 hover:bg-sky-500 rounded px-4 py-2 text-sm font-medium">Login</button>
+          <button onclick="doRegister(this)" class="flex-1 bg-slate-800 hover:bg-slate-700 rounded px-4 py-2 text-sm">Register</button>
         </div>
       </div>
     </section>
 
     <!-- Create Event Panel (User / Admin only) -->
-    <section id="create-section" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
-      <h2 class="text-base font-semibold">Create New Draft Event</h2>
+    <section id="create-section" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold">Create New Draft Event</h2>
+        <button onclick="downloadSampleCsv()" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700">Download Sample Seats CSV</button>
+      </div>
       <div class="grid md:grid-cols-4 gap-3 text-sm">
         <input id="ev-title" placeholder="Event Title" value="Mega Live Concert" class="bg-slate-950 border border-slate-800 rounded px-3 py-2" />
-        <input id="ev-category" placeholder="Category" value="concert" class="bg-slate-950 border border-slate-800 rounded px-3 py-2" />
+        <input id="ev-category" placeholder="Category" value="music" class="bg-slate-950 border border-slate-800 rounded px-3 py-2" />
         <input id="ev-venue" placeholder="Venue" value="Taipei Dome" class="bg-slate-950 border border-slate-800 rounded px-3 py-2" />
         <input id="ev-zones" placeholder="Zones (CODE:Price,...)" value="VIP:5800,A:3800,B:1800" class="bg-slate-950 border border-slate-800 rounded px-3 py-2" />
       </div>
-      <button onclick="createEvent()" class="bg-sky-600 hover:bg-sky-500 px-4 py-2 rounded text-sm font-medium">Create Draft Event (Open Sale Window)</button>
+      <button onclick="createEvent(this)" class="bg-sky-600 hover:bg-sky-500 px-4 py-2 rounded text-xs font-medium">Create Draft Event (Open Sale Window)</button>
     </section>
 
     <!-- Events List + Filters -->
     <section id="events-section" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-base font-semibold">Events (Keyset Cursor Paginated)</h2>
+        <div>
+          <h2 class="text-base font-semibold">Events (Keyset Cursor Paginated)</h2>
+          <p class="text-xs text-slate-400">Click <b>Live Seat Map</b> on any published event to book seats in real time.</p>
+        </div>
         <div class="flex flex-wrap items-center gap-2 text-xs">
           <input id="filter-q" placeholder="Search title..." class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5" />
+          <select id="filter-category" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5">
+            <option value="">All Categories</option>
+            <option value="music">music</option>
+            <option value="tech">tech</option>
+            <option value="festival">festival</option>
+          </select>
           <select id="filter-status" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5">
             <option value="">All Status</option>
             <option value="PUBLISHED">PUBLISHED</option>
             <option value="DRAFT">DRAFT</option>
           </select>
-          <select id="report-tz" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5" title="Excel Report Timezone">
-            <option value="Asia/Taipei">Report TZ: Asia/Taipei</option>
-            <option value="UTC">Report TZ: UTC</option>
-            <option value="Asia/Tokyo">Report TZ: Asia/Tokyo</option>
+          <select id="report-tz" class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1.5">
+            <option value="Asia/Taipei">TZ: Asia/Taipei</option>
+            <option value="UTC">TZ: UTC</option>
+            <option value="Asia/Tokyo">TZ: Asia/Tokyo</option>
           </select>
-          <button onclick="loadEvents(true)" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded">Filter / Refresh</button>
+          <button onclick="loadEvents(true)" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded">Apply</button>
         </div>
       </div>
 
@@ -87,30 +99,90 @@
       </div>
     </section>
 
-    <!-- Seat Import Progress Box -->
-    <section id="import-box" class="hidden bg-slate-900 border border-sky-900 rounded-xl p-5 space-y-2 text-xs font-mono">
+    <!-- Animated Seat Import Progress Box -->
+    <section id="import-box" class="hidden bg-slate-900 border border-sky-900 rounded-xl p-5 space-y-3 text-xs font-mono">
       <div class="flex items-center justify-between">
-        <span class="font-bold text-sky-400">Seat Import Job Progress</span>
+        <span class="font-bold text-sky-400">Background Seat Import Job</span>
         <span id="import-status-badge" class="px-2 py-0.5 rounded bg-slate-800"></span>
+      </div>
+      <div class="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+        <div id="import-progress-bar" class="h-full bg-sky-500 transition-all duration-300" style="width: 10%"></div>
       </div>
       <div id="import-details" class="text-slate-300"></div>
       <pre id="import-errors" class="hidden bg-slate-950 p-3 rounded border border-red-900/60 text-red-300 max-h-40 overflow-auto"></pre>
     </section>
+
+    <!-- Collapsible Last API Response Inspector -->
+    <details id="api-inspector" class="bg-slate-900/90 border border-slate-800 rounded-xl p-4 text-xs font-mono">
+      <summary class="cursor-pointer flex items-center justify-between text-slate-300 select-none">
+        <span>Last API Response Inspector</span>
+        <span id="inspector-meta" class="text-slate-500">No requests yet</span>
+      </summary>
+      <pre id="inspector-body" class="mt-3 bg-slate-950 p-3 rounded border border-slate-800 text-slate-300 max-h-56 overflow-auto">{}</pre>
+    </details>
   </main>
+
+  <!-- Edit Event Modal (Demonstrates Optimistic Locking via version) -->
+  <div id="edit-modal" class="hidden fixed inset-0 z-40 bg-black/70 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl max-w-md w-full p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold">Edit Event (Optimistic Lock)</h3>
+        <span id="edit-version-badge" class="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-amber-300"></span>
+      </div>
+      <div id="edit-conflict-banner" class="hidden p-3 rounded bg-amber-950/70 border border-amber-700 text-xs text-amber-200 space-y-2">
+        <div><b>409 Version Conflict:</b> Another user modified this event while you were editing.</div>
+        <button onclick="reloadEditModal()" class="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-semibold">Reload Latest Version</button>
+      </div>
+      <div class="space-y-2.5 text-sm">
+        <input id="edit-title" placeholder="Title" class="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2" />
+        <input id="edit-venue" placeholder="Venue" class="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2" />
+        <input id="edit-category" placeholder="Category" class="w-full bg-slate-950 border border-slate-800 rounded px-3 py-2" />
+      </div>
+      <div class="flex justify-end gap-2 text-xs">
+        <button onclick="closeEditModal()" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700">Cancel</button>
+        <button onclick="saveEditModal(this)" class="px-4 py-1.5 rounded bg-sky-600 hover:bg-sky-500 font-medium">Save Update</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     let currentUser = null;
     let nextCursor = null;
+    let editingEvent = null;
 
     function getToken() { return localStorage.getItem('jwt_token'); }
 
-    function showToast(msg, isError = false) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.className = `p-3 rounded-lg border text-sm font-mono ${
-        isError ? 'bg-red-950/60 border-red-800 text-red-200' : 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
-      }`;
-      el.classList.remove('hidden');
+    // Floating interactive toast with HTTP status & clickable X-Request-Id
+    function showToast(title, detail = '', tone = 'ok', reqId = '') {
+      const stack = document.getElementById('toast-stack');
+      const card = document.createElement('div');
+      const colors = {
+        ok: 'bg-emerald-950/95 border-emerald-700 text-emerald-100',
+        warn: 'bg-amber-950/95 border-amber-700 text-amber-100',
+        err: 'bg-rose-950/95 border-rose-700 text-rose-100',
+      };
+      card.className = `pointer-events-auto p-3 rounded-lg border shadow-xl text-xs space-y-1 transition ${colors[tone] || colors.ok}`;
+      card.innerHTML = `
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold">${title}</span>
+          <button onclick="this.parentElement.parentElement.remove()" class="opacity-60 hover:opacity-100">&times;</button>
+        </div>
+        ${detail ? `<div class="opacity-90">${detail}</div>` : ''}
+        ${reqId ? `<div class="font-mono text-[10px] opacity-80 flex items-center gap-2 pt-0.5">
+          <span>req_id: ${reqId.slice(0, 12)}...</span>
+          <button onclick="navigator.clipboard?.writeText('${reqId}')" class="underline">Copy</button>
+          ${currentUser?.role === 'admin' ? `<a href="/admin.html?request_id=${encodeURIComponent(reqId)}" class="underline text-amber-300">Trace</a>` : ''}
+        </div>` : ''}
+      `;
+      stack.prepend(card);
+      setTimeout(() => card.remove(), 5500);
+    }
+
+    function updateInspector(method, path, status, elapsedMs, reqId, bodyObj) {
+      document.getElementById('inspector-meta').textContent =
+        `${method} ${path} -> HTTP ${status} (${elapsedMs.toFixed(1)}ms) | req_id=${reqId || '-'}`;
+      document.getElementById('inspector-body').textContent =
+        typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj, null, 2);
     }
 
     async function api(path, opts = {}) {
@@ -121,42 +193,83 @@
         headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(opts.json);
       }
+      const method = opts.method || 'GET';
+      const t0 = performance.now();
       const res = await fetch(path, { ...opts, headers });
-      return res;
+      const elapsed = performance.now() - t0;
+      const reqId = res.headers.get('X-Request-Id') || '';
+
+      // Store recent request IDs for Admin Log Tracer quick-pick
+      if (reqId) {
+        const recent = JSON.parse(localStorage.getItem('recent_req_ids') || '[]');
+        recent.unshift({ id: reqId, label: `${method} ${path.split('?')[0]} (${res.status})` });
+        localStorage.setItem('recent_req_ids', JSON.stringify(recent.slice(0, 10)));
+      }
+
+      if (opts.skipInspector) return { res, reqId, elapsed };
+
+      let parsed = null;
+      const ct = res.headers.get('content-type') || '';
+      if (res.status === 204) {
+        parsed = { status: '204 No Content' };
+      } else if (ct.includes('application/json')) {
+        parsed = await res.clone().json();
+      } else {
+        parsed = { content_type: ct, note: 'Binary/non-JSON response' };
+      }
+      updateInspector(method, path, res.status, elapsed, reqId, parsed);
+      return { res, data: parsed, reqId, elapsed };
     }
 
-    async function quickLogin(email, password) {
+    async function withLoading(btn, label, fn) {
+      if (!btn) return fn();
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = label;
+      btn.classList.add('opacity-60');
+      try {
+        return await fn();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+        btn.classList.remove('opacity-60');
+      }
+    }
+
+    async function quickLogin(email, password, btn) {
       document.getElementById('auth-email').value = email;
       document.getElementById('auth-password').value = password;
-      await doLogin();
+      await doLogin(btn);
     }
 
-    async function doLogin() {
-      const email = document.getElementById('auth-email').value.trim();
-      const password = document.getElementById('auth-password').value;
-      const res = await api('/api/v1/auth/login', { method: 'POST', json: { email, password } });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Login failed', true);
-      localStorage.setItem('jwt_token', data.access_token);
-      showToast(`Logged in as ${email}`);
-      await refreshSession();
+    async function doLogin(btn) {
+      await withLoading(btn, 'Signing in...', async () => {
+        const email = document.getElementById('auth-email').value.trim();
+        const password = document.getElementById('auth-password').value;
+        const { res, data, reqId } = await api('/api/v1/auth/login', { method: 'POST', json: { email, password } });
+        if (!res.ok) return showToast(`Login Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        localStorage.setItem('jwt_token', data.access_token);
+        showToast('Signed In (200)', `Welcome ${email}`, 'ok', reqId);
+        await refreshSession();
+      });
     }
 
-    async function doRegister() {
-      const email = document.getElementById('auth-email').value.trim();
-      const password = document.getElementById('auth-password').value;
-      const res = await api('/api/v1/auth/register', { method: 'POST', json: { email, password } });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Registration failed', true);
-      showToast(`Registered ${data.email} (role=${data.role}). Signing in...`);
-      await doLogin();
+    async function doRegister(btn) {
+      await withLoading(btn, 'Creating...', async () => {
+        const email = document.getElementById('auth-email').value.trim();
+        const password = document.getElementById('auth-password').value;
+        const { res, data, reqId } = await api('/api/v1/auth/register', { method: 'POST', json: { email, password } });
+        if (!res.ok) return showToast(`Register Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast('Account Created (201)', `${data.email} assigned role=${data.role}`, 'ok', reqId);
+        await doLogin();
+      });
     }
 
     async function doLogout() {
-      await api('/api/v1/auth/logout', { method: 'POST' });
+      const { reqId } = await api('/api/v1/auth/logout', { method: 'POST' });
       localStorage.removeItem('jwt_token');
       currentUser = null;
-      showToast('Logged out; token immediately revoked.');
+      showToast('Logged Out (204)', 'JWT immediately revoked in Redis blacklist.', 'ok', reqId);
       await refreshSession();
     }
 
@@ -177,66 +290,89 @@
         return;
       }
 
-      const res = await api('/api/v1/auth/me');
+      const { res, data } = await api('/api/v1/auth/me');
       if (!res.ok) {
         localStorage.removeItem('jwt_token');
         return refreshSession();
       }
-      currentUser = await res.json();
+      currentUser = data;
       authSec.classList.add('hidden');
       eventsSec.classList.remove('hidden');
       createSec.classList.toggle('hidden', currentUser.role === 'viewer');
       navAdmin.classList.toggle('hidden', currentUser.role !== 'admin');
 
       bar.innerHTML = `
-        <span class="text-xs px-2 py-1 rounded bg-slate-800 text-sky-300 font-mono">${currentUser.email} (${currentUser.role})</span>
-        <button onclick="doLogout()" class="text-xs text-red-400 hover:text-red-300">Logout</button>
+        <span class="text-xs px-2.5 py-1 rounded bg-slate-800 text-sky-300 font-mono">${currentUser.email} (${currentUser.role})</span>
+        <button onclick="doLogout()" class="text-xs text-rose-400 hover:text-rose-300">Logout</button>
       `;
       await loadEvents(true);
     }
 
-    async function createEvent() {
-      const title = document.getElementById('ev-title').value.trim();
-      const category = document.getElementById('ev-category').value.trim();
-      const venue = document.getElementById('ev-venue').value.trim();
-      const rawZones = document.getElementById('ev-zones').value.split(',');
-      const zones = rawZones.map(item => {
-        const [code, price] = item.split(':').map(s => s.trim());
-        return { code, name: `${code} Zone`, price: parseInt(price || '1000', 10) };
-      });
-      const now = new Date();
-      const start = new Date(now.getTime() - 3600 * 1000).toISOString();
-      const end = new Date(now.getTime() + 7 * 86400 * 1000).toISOString();
+    function downloadSampleCsv() {
+      const sample = [
+        'zone_code,row_label,seat_number',
+        'VIP,A,1', 'VIP,A,2', 'VIP,A,3', 'VIP,A,4', 'VIP,A,5',
+        'A,1,1', 'A,1,2', 'A,1,3', 'A,1,4', 'A,1,5',
+        'B,1,1', 'B,1,2', 'B,1,3', 'B,1,4', 'B,1,5',
+      ].join('\n') + '\n';
+      const blob = new Blob([sample], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'sample_seats_15.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Sample CSV Downloaded', 'Upload it to any DRAFT event via "Import CSV/JSON".', 'ok');
+    }
 
-      const res = await api('/api/v1/events', {
-        method: 'POST',
-        json: { title, description: 'Live flash sale event', category, venue, sale_start_at: start, sale_end_at: end, zones }
+    async function createEvent(btn) {
+      await withLoading(btn, 'Creating...', async () => {
+        const title = document.getElementById('ev-title').value.trim();
+        const category = document.getElementById('ev-category').value.trim();
+        const venue = document.getElementById('ev-venue').value.trim();
+        const zones = document.getElementById('ev-zones').value.split(',').map(item => {
+          const [code, price] = item.split(':').map(s => s.trim());
+          return { code, name: `${code} Zone`, price: parseInt(price || '1000', 10) };
+        });
+        const now = new Date();
+        const { res, data, reqId } = await api('/api/v1/events', {
+          method: 'POST',
+          json: {
+            title,
+            description: 'Created via FlashTicket UI',
+            category,
+            venue,
+            sale_start_at: new Date(now.getTime() - 3600 * 1000).toISOString(),
+            sale_end_at: new Date(now.getTime() + 7 * 86400 * 1000).toISOString(),
+            zones
+          }
+        });
+        if (!res.ok) return showToast(`Create Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast(`Draft Event #${data.id} Created (201)`, 'Next: import seats CSV/JSON, then Publish.', 'ok', reqId);
+        await loadEvents(true);
       });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Create failed', true);
-      showToast(`Created Draft Event #${data.id}. Import seats before publishing!`);
-      await loadEvents(true);
     }
 
     async function loadEvents(reset = true) {
       if (reset) nextCursor = null;
       const q = document.getElementById('filter-q').value.trim();
+      const cat = document.getElementById('filter-category').value;
       const st = document.getElementById('filter-status').value;
       const params = new URLSearchParams({ limit: '10' });
       if (q) params.set('q', q);
+      if (cat) params.set('category', cat);
       if (st) params.set('status', st);
       if (nextCursor) params.set('cursor', nextCursor);
 
-      const res = await api(`/api/v1/events?${params}`);
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Failed to load events', true);
+      const { res, data, reqId } = await api(`/api/v1/events?${params}`);
+      if (!res.ok) return showToast(`Load Failed (${res.status})`, data.error?.message || '', 'err', reqId);
 
       nextCursor = data.next_cursor;
       document.getElementById('btn-next-page').classList.toggle('hidden', !nextCursor);
 
       const container = document.getElementById('events-list');
       if (!data.items.length) {
-        container.innerHTML = '<div class="text-sm text-slate-500 py-4">No events found.</div>';
+        container.innerHTML = '<div class="text-sm text-slate-500 py-4">No events match your filters.</div>';
         return;
       }
 
@@ -244,102 +380,177 @@
         const canManage = currentUser && (currentUser.role === 'admin' || currentUser.id === ev.owner_id);
         const canReport = currentUser && (currentUser.role === 'admin' || currentUser.role === 'viewer' || currentUser.id === ev.owner_id);
         const zonesText = ev.zones.map(z => `${z.code} ($${z.price})`).join(' · ');
+        const safeJson = encodeURIComponent(JSON.stringify(ev));
         return `
-          <div class="p-4 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div class="p-4 rounded-lg bg-slate-950 border border-slate-800 hover:border-slate-700 transition flex flex-wrap items-center justify-between gap-3">
             <div class="space-y-1">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span class="font-semibold text-slate-100">#${ev.id} ${ev.title}</span>
                 <span class="text-[11px] px-2 py-0.5 rounded font-mono ${ev.status === 'PUBLISHED' ? 'bg-emerald-900/60 text-emerald-300' : 'bg-amber-900/60 text-amber-300'}">${ev.status}</span>
-                <span class="text-[11px] text-slate-500 font-mono">v${ev.version}</span>
+                <span class="text-[11px] text-slate-500 font-mono">v${ev.version} · owner #${ev.owner_id}</span>
               </div>
-              <div class="text-xs text-slate-400">${ev.venue} · ${ev.category} · Zones: ${zonesText}</div>
+              <div class="text-xs text-slate-400">${ev.venue} · ${ev.category} · ${zonesText}</div>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs">
-              <a href="/event.html?id=${ev.id}" class="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 font-medium">Open Seat Map</a>
+              <a href="/event.html?id=${ev.id}" class="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 font-medium">Live Seat Map</a>
+              ${canManage ? `<button onclick="openEditModal('${safeJson}')" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700">Edit</button>` : ''}
               ${canManage && ev.status === 'DRAFT' ? `
-                <label class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer">
+                <label class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer border border-sky-800/60 text-sky-300">
                   Import CSV/JSON
                   <input type="file" accept=".csv,.json" class="hidden" onchange="uploadSeats(${ev.id}, this)" />
                 </label>
-                <button onclick="publishEvent(${ev.id})" class="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600">Publish</button>
+                <button onclick="publishEvent(${ev.id}, this)" class="px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600">Publish</button>
               ` : ''}
-              ${canReport ? `
-                <button onclick="downloadReport(${ev.id})" class="px-3 py-1.5 rounded bg-indigo-700 hover:bg-indigo-600">Excel Report</button>
-              ` : ''}
+              ${canReport ? `<button onclick="downloadReport(${ev.id}, this)" class="px-2.5 py-1.5 rounded bg-indigo-700 hover:bg-indigo-600">Excel .xlsx</button>` : ''}
+              ${canManage ? `<button onclick="deleteEvent(${ev.id}, this)" class="px-2.5 py-1.5 rounded bg-rose-950 hover:bg-rose-900 text-rose-300 border border-rose-900">Delete</button>` : ''}
             </div>
           </div>
         `;
       }).join('');
     }
 
-    async function publishEvent(eventId) {
-      const res = await api(`/api/v1/events/${eventId}/publish`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) return showToast(data.error?.message || 'Publish failed', true);
-      showToast(`Event #${eventId} is now PUBLISHED and open for booking!`);
-      await loadEvents(true);
+    function openEditModal(encodedEv) {
+      editingEvent = JSON.parse(decodeURIComponent(encodedEv));
+      document.getElementById('edit-title').value = editingEvent.title;
+      document.getElementById('edit-venue').value = editingEvent.venue;
+      document.getElementById('edit-category').value = editingEvent.category;
+      document.getElementById('edit-version-badge').textContent = `version = ${editingEvent.version}`;
+      document.getElementById('edit-conflict-banner').classList.add('hidden');
+      document.getElementById('edit-modal').classList.remove('hidden');
+    }
+
+    function closeEditModal() {
+      document.getElementById('edit-modal').classList.add('hidden');
+      editingEvent = null;
+    }
+
+    async function reloadEditModal() {
+      if (!editingEvent) return;
+      const { res, data } = await api(`/api/v1/events/${editingEvent.id}`);
+      if (!res.ok) return;
+      editingEvent = data;
+      document.getElementById('edit-title').value = data.title;
+      document.getElementById('edit-venue').value = data.venue;
+      document.getElementById('edit-category').value = data.category;
+      document.getElementById('edit-version-badge').textContent = `version = ${data.version}`;
+      document.getElementById('edit-conflict-banner').classList.add('hidden');
+      showToast('Reloaded Latest Version', `Now editing version=${data.version}`, 'ok');
+    }
+
+    async function saveEditModal(btn) {
+      if (!editingEvent) return;
+      await withLoading(btn, 'Saving...', async () => {
+        const { res, data, reqId } = await api(`/api/v1/events/${editingEvent.id}`, {
+          method: 'PUT',
+          json: {
+            version: editingEvent.version,
+            title: document.getElementById('edit-title').value.trim(),
+            venue: document.getElementById('edit-venue').value.trim(),
+            category: document.getElementById('edit-category').value.trim(),
+          }
+        });
+        if (res.status === 409) {
+          document.getElementById('edit-conflict-banner').classList.remove('hidden');
+          return showToast('409 Optimistic Lock Conflict', data.error?.message || '', 'warn', reqId);
+        }
+        if (!res.ok) return showToast(`Update Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast(`Event #${data.id} Updated (200)`, `Version bumped to v${data.version}`, 'ok', reqId);
+        closeEditModal();
+        await loadEvents(true);
+      });
+    }
+
+    async function deleteEvent(eventId, btn) {
+      if (!confirm(`Delete Event #${eventId}? (Blocked with 409 if orders exist)`)) return;
+      await withLoading(btn, 'Deleting...', async () => {
+        const { res, data, reqId } = await api(`/api/v1/events/${eventId}`, { method: 'DELETE' });
+        if (res.status === 409) {
+          return showToast('409 Delete Blocked', data.error?.message || 'Event has existing orders', 'warn', reqId);
+        }
+        if (!res.ok) return showToast(`Delete Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast(`Event #${eventId} Deleted (204)`, '', 'ok', reqId);
+        await loadEvents(true);
+      });
+    }
+
+    async function publishEvent(eventId, btn) {
+      await withLoading(btn, 'Publishing...', async () => {
+        const { res, data, reqId } = await api(`/api/v1/events/${eventId}/publish`, { method: 'POST' });
+        if (!res.ok) return showToast(`Publish Failed (${res.status})`, data.error?.message || '', 'err', reqId);
+        showToast(`Event #${eventId} Published (200)`, 'Now open for live booking!', 'ok', reqId);
+        await loadEvents(true);
+      });
     }
 
     async function uploadSeats(eventId, inputEl) {
       const file = inputEl.files[0];
       if (!file) return;
-      const mode = confirm('Use default all_or_nothing mode? (Cancel = skip_invalid)') ? 'all_or_nothing' : 'skip_invalid';
+      const mode = confirm('Use default all_or_nothing mode?\n(Click Cancel for skip_invalid)') ? 'all_or_nothing' : 'skip_invalid';
       const fd = new FormData();
       fd.append('file', file);
       fd.append('mode', mode);
 
-      const res = await api(`/api/v1/events/${eventId}/seats/import`, { method: 'POST', body: fd });
-      const job = await res.json();
+      const { res, data, reqId } = await api(`/api/v1/events/${eventId}/seats/import`, { method: 'POST', body: fd });
       inputEl.value = '';
-      if (!res.ok) return showToast(job.error?.message || 'Import upload failed', true);
+      if (!res.ok) return showToast(`Upload Failed (${res.status})`, data.error?.message || '', 'err', reqId);
 
-      showToast(res.status === 200 ? `Idempotent hit: existing job ${job.id}` : `Import job ${job.id} queued`);
-      pollImportJob(job.id);
+      showToast(
+        res.status === 200 ? 'Idempotent Upload (200)' : 'Import Job Queued (202)',
+        res.status === 200 ? `Identical SHA-256 content -> existing job ${data.id.slice(0, 8)}` : `Job ${data.id.slice(0, 8)} (${mode})`,
+        'ok',
+        reqId
+      );
+      pollImportJob(data.id);
     }
 
     async function pollImportJob(jobId) {
       const box = document.getElementById('import-box');
       const badge = document.getElementById('import-status-badge');
+      const bar = document.getElementById('import-progress-bar');
       const details = document.getElementById('import-details');
       const errPre = document.getElementById('import-errors');
       box.classList.remove('hidden');
       errPre.classList.add('hidden');
+      bar.style.width = '15%';
 
       while (true) {
-        const res = await api(`/api/v1/import-jobs/${jobId}`);
+        const { res, data: job } = await api(`/api/v1/import-jobs/${jobId}`);
         if (!res.ok) break;
-        const job = await res.json();
         badge.textContent = job.status;
-        details.textContent = `Job ${job.id} (${job.mode}) — Processed ${job.processed_rows}/${job.total_rows} | Inserted: ${job.success_count} | Errors: ${job.error_count}`;
+        const pct = job.total_rows > 0 ? Math.min(100, Math.round((job.processed_rows / job.total_rows) * 100)) : 25;
+        bar.style.width = `${['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.status) ? 100 : Math.max(20, pct)}%`;
+        bar.className = `h-full transition-all duration-300 ${
+          job.status === 'COMPLETED' ? 'bg-emerald-500' : job.status === 'FAILED' ? 'bg-rose-500' : 'bg-sky-500'
+        }`;
+        details.textContent = `Job ${job.id} (${job.mode}) — ${job.processed_rows}/${job.total_rows} rows | Inserted: ${job.success_count} | Errors: ${job.error_count}`;
 
         if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(job.status)) {
+          showToast(`Import ${job.status}`, `Inserted ${job.success_count} seats, ${job.error_count} error(s).`, job.status === 'COMPLETED' ? 'ok' : 'warn');
           if (job.error_count > 0) {
-            const er = await api(`/api/v1/import-jobs/${jobId}/errors?limit=20`);
-            const errs = await er.json();
+            const { data: errs } = await api(`/api/v1/import-jobs/${jobId}/errors?limit=25`);
             errPre.textContent = errs.map(e => `Row ${e.row_number}: ${e.reason} [${e.raw_data}]`).join('\n');
             errPre.classList.remove('hidden');
           }
           break;
         }
-        await new Promise(r => setTimeout(r, 600));
+        await new Promise(r => setTimeout(r, 500));
       }
     }
 
-    async function downloadReport(eventId) {
-      const tz = document.getElementById('report-tz').value;
-      const res = await api(`/api/v1/events/${eventId}/report.xlsx?tz=${encodeURIComponent(tz)}`);
-      if (!res.ok) {
-        const err = await res.json();
-        return showToast(err.error?.message || 'Export failed', true);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `event_${eventId}_report.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-      showToast(`Downloaded Excel report for Event #${eventId} (${tz})`);
+    async function downloadReport(eventId, btn) {
+      await withLoading(btn, 'Exporting...', async () => {
+        const tz = document.getElementById('report-tz').value;
+        const { res, data, reqId } = await api(`/api/v1/events/${eventId}/report.xlsx?tz=${encodeURIComponent(tz)}`);
+        if (!res.ok) return showToast(`Report Blocked (${res.status})`, data.error?.message || '', 'warn', reqId);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `event_${eventId}_sales_report.xlsx`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Excel Report Downloaded (200)', `Event #${eventId} (${tz}, ${(blob.size / 1024).toFixed(1)} KB)`, 'ok', reqId);
+      });
     }
 
     refreshSession();
