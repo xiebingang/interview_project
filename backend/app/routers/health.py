@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.dependencies import public_endpoint
 from app.config import get_settings
 from app.db import get_db
 from app.errors import AppError
@@ -13,6 +14,7 @@ router = APIRouter(prefix="/api/v1", tags=["health"])
 
 
 @router.get("/health")
+@public_endpoint
 async def health_check(
     request: Request,
     db: AsyncSession = Depends(get_db),

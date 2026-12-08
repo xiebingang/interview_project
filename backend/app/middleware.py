@@ -7,6 +7,8 @@ import uuid
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.logging_stream import emit_log_event
+
 logger = logging.getLogger("app.access")
 
 
@@ -22,12 +24,16 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         duration_ms = (time.perf_counter_ns() - start_ns) / 1_000_000
 
         response.headers["X-Request-Id"] = request_id
-        logger.info(
-            "request_id=%s method=%s path=%s status=%s duration_ms=%.2f",
-            request_id,
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration_ms,
+        msg = (
+            f"request_id={request_id} method={request.method} "
+            f"path={request.url.path} status={response.status_code} duration_ms={duration_ms:.2f}"
+        )
+        logger.info(msg)
+        await emit_log_event(
+            request_id=request_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=response.status_code,
+            message=msg,
         )
         return response

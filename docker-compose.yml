@@ -15,6 +15,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -91,6 +92,7 @@ services:
     build:
       context: ./mock_payment
     environment:
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       PAYMENT_WEBHOOK_CALLBACK_URL: ${PAYMENT_WEBHOOK_CALLBACK_URL:-http://nginx/api/v1/payments/webhook}
       PAYMENT_DEFAULT_DELAY_MS: ${PAYMENT_DEFAULT_DELAY_MS:-200}
     healthcheck:

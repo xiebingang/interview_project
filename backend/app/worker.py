@@ -1,32 +1,175 @@
-"""Background worker entrypoint for outbox publishing, seat expiration, and imports."""
+"""Background worker for outbox cache invalidation and reliable Redis Streams log persistence."""
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 import signal
 
+import redis.asyncio as aioredis
+from redis.exceptions import ResponseError
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.dependencies import user_auth_cache_key
 from app.config import get_settings
-from app.db import engine
+from app.db import async_session_factory, engine
 from app.logging_config import configure_logging
+from app.logging_stream import LOG_STREAM_GROUP, LOG_STREAM_KEY
+from app.models.outbox import OutboxEvent, OutboxStatus
+from app.models.service_log import ServiceLog
 from app.redis_client import close_redis, get_redis
 
 logger = logging.getLogger("app.worker")
+
+
+async def ensure_log_stream_group(redis: aioredis.Redis) -> None:
+    """Create the consumer group on logs:stream if it does not already exist."""
+    try:
+        await redis.xgroup_create(
+            name=LOG_STREAM_KEY,
+            groupname=LOG_STREAM_GROUP,
+            id="0",
+            mkstream=True,
+        )
+    except ResponseError as exc:
+        if "BUSYGROUP" not in str(exc):
+            raise
+
+
+async def process_outbox_once(session: AsyncSession, redis: aioredis.Redis) -> int:
+    """Process pending outbox events and invalidate stale Redis auth cache entries."""
+    events = (
+        await session.scalars(
+            select(OutboxEvent)
+            .where(OutboxEvent.status == OutboxStatus.PENDING)
+            .order_by(OutboxEvent.id.asc())
+            .limit(50)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+
+    if not events:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    for ev in events:
+        if ev.event_type == "USER_AUTH_UPDATED":
+            user_id = int(ev.aggregate_id)
+            await redis.delete(user_auth_cache_key(user_id))
+        ev.status = OutboxStatus.PUBLISHED
+        ev.published_at = now
+
+    await session.commit()
+    return len(events)
+
+
+async def _persist_stream_entries(
+    session: AsyncSession,
+    entries: list[tuple[str, dict[str, str]]],
+) -> list[str]:
+    """Batch-insert Redis Stream log entries idempotently and return processed stream IDs."""
+    rows = []
+    stream_ids = []
+    for msg_id, fields in entries:
+        stream_ids.append(msg_id)
+        ts_raw = fields.get("timestamp")
+        ts = datetime.fromisoformat(ts_raw) if ts_raw else datetime.now(timezone.utc)
+        status_raw = fields.get("status_code") or ""
+        rows.append(
+            {
+                "event_uid": fields["event_uid"],
+                "timestamp": ts,
+                "request_id": fields.get("request_id", ""),
+                "parent_request_id": fields.get("parent_request_id") or None,
+                "job_id": fields.get("job_id") or None,
+                "service_name": fields.get("service_name", "unknown"),
+                "level": fields.get("level", "INFO"),
+                "method": fields.get("method") or None,
+                "path": fields.get("path") or None,
+                "status_code": int(status_raw) if status_raw.isdigit() else None,
+                "message": fields.get("message", ""),
+            }
+        )
+
+    if rows:
+        stmt = (
+            pg_insert(ServiceLog)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["event_uid"])
+        )
+        await session.execute(stmt)
+        await session.commit()
+
+    return stream_ids
+
+
+async def process_log_stream_once(
+    session: AsyncSession,
+    redis: aioredis.Redis,
+    consumer_name: str,
+    reclaim_idle_ms: int = 5000,
+) -> int:
+    """Read new or reclaimed pending log entries, commit to DB, then XACK."""
+    await ensure_log_stream_group(redis)
+
+    # Reclaim unacknowledged entries left behind by crashed workers
+    reclaimed = await redis.xautoclaim(
+        name=LOG_STREAM_KEY,
+        groupname=LOG_STREAM_GROUP,
+        consumername=consumer_name,
+        min_idle_time=reclaim_idle_ms,
+        start_id="0-0",
+        count=100,
+    )
+    reclaimed_entries = reclaimed[1] if len(reclaimed) > 1 else []
+    total = 0
+
+    if reclaimed_entries:
+        ids = await _persist_stream_entries(session, reclaimed_entries)
+        if ids:
+            await redis.xack(LOG_STREAM_KEY, LOG_STREAM_GROUP, *ids)
+            total += len(ids)
+
+    # Read newly arriving entries
+    streams = await redis.xreadgroup(
+        groupname=LOG_STREAM_GROUP,
+        consumername=consumer_name,
+        streams={LOG_STREAM_KEY: ">"},
+        count=100,
+    )
+    if streams:
+        _, new_entries = streams[0]
+        if new_entries:
+            ids = await _persist_stream_entries(session, new_entries)
+            if ids:
+                await redis.xack(LOG_STREAM_KEY, LOG_STREAM_GROUP, *ids)
+                total += len(ids)
+
+    return total
 
 
 async def run_worker() -> None:
     """Run the worker loop until SIGTERM or SIGINT is received."""
     configure_logging()
     settings = get_settings()
-    get_redis()
+    redis = get_redis()
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop_event.set)
 
-    logger.info("Worker started (poll_interval=%.2fs)", settings.worker_poll_interval_seconds)
+    logger.info("Worker started (replica=%s)", settings.replica_id)
     try:
         while not stop_event.is_set():
-            # Phase 3/4 will plug outbox, lock expiration, and import job runners here
+            try:
+                async with async_session_factory() as session:
+                    await process_outbox_once(session, redis)
+                    await process_log_stream_once(session, redis, settings.replica_id)
+            except Exception as exc:
+                logger.exception("Worker iteration failed: %s", exc)
+
             try:
                 await asyncio.wait_for(
                     stop_event.wait(),

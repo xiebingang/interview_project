@@ -9,7 +9,7 @@ from app.errors import register_exception_handlers
 from app.logging_config import configure_logging
 from app.middleware import RequestContextMiddleware
 from app.redis_client import close_redis, get_redis
-from app.routers import health
+from app.routers import admin, auth, health
 from app.seed import seed_default_users
 
 
@@ -34,3 +34,5 @@ app = FastAPI(
 app.add_middleware(RequestContextMiddleware)
 register_exception_handlers(app)
 app.include_router(health.router)
+app.include_router(auth.router)
+app.include_router(admin.router)

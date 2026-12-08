@@ -2,10 +2,10 @@
 
 import logging
 
-import bcrypt
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth.security import hash_password
 from app.config import get_settings
 from app.models.user import User, UserRole
 
@@ -13,11 +13,6 @@ logger = logging.getLogger("app.seed")
 
 # Arbitrary fixed lock key so only one replica seeds at a time
 SEED_ADVISORY_LOCK_ID = 918273645
-
-
-def hash_password(plain_password: str) -> str:
-    """Hash a plaintext password using bcrypt."""
-    return bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 async def seed_default_users(session: AsyncSession) -> None:

@@ -21,5 +21,10 @@ test:
 	docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test
 	docker compose -f docker-compose.test.yml down -v
 
+# Run only Phase 1 tests
+test-phase1:
+	docker compose -f docker-compose.test.yml run --rm test pytest -v -m phase1
+	docker compose -f docker-compose.test.yml down -v
+
 ps:
 	docker compose ps
