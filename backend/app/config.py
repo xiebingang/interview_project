@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = 1.0
     metrics_flush_interval_seconds: float = 1.0
     ws_client_queue_size: int = 100
+    import_upload_dir: str = "/tmp/imports"
+    import_max_file_bytes: int = 20 * 1024 * 1024
+    import_max_rows: int = 100_000
 
     payment_service_url: str = "http://mock-payment:8001"
 

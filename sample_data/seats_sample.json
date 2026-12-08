@@ -1,0 +1,6 @@
+[
+  {"zone_code": "VIP", "row_label": "A", "seat_number": "1"},
+  {"zone_code": "VIP", "row_label": "A", "seat_number": "2"},
+  {"zone_code": "A", "row_label": "1", "seat_number": "1"},
+  {"zone_code": "B", "row_label": "1", "seat_number": "1"}
+]

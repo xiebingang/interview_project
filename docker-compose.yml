@@ -42,6 +42,8 @@ services:
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-User1234!}
       SEED_VIEWER_EMAIL: ${SEED_VIEWER_EMAIL:-viewer@example.com}
       SEED_VIEWER_PASSWORD: ${SEED_VIEWER_PASSWORD:-Viewer1234!}
+    volumes:
+      - import_uploads:/tmp/imports
     depends_on:
       postgres:
         condition: service_healthy
@@ -66,6 +68,8 @@ services:
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
+    volumes:
+      - import_uploads:/tmp/imports
     depends_on:
       api-1:
         condition: service_healthy
@@ -84,6 +88,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       WORKER_POLL_INTERVAL_SECONDS: ${WORKER_POLL_INTERVAL_SECONDS:-1.0}
+    volumes:
+      - import_uploads:/tmp/imports
     depends_on:
       api-1:
         condition: service_healthy
@@ -127,3 +133,4 @@ services:
 
 volumes:
   pgdata:
+  import_uploads:
