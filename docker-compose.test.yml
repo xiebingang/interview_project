@@ -1,0 +1,39 @@
+# Isolated test stack so `make test` runs against real Postgres & Redis without touching dev data
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: test_user
+      POSTGRES_PASSWORD: test_password
+      POSTGRES_DB: ticketing_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test_user -d ticketing_test"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  redis-test:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  test:
+    build:
+      context: ./backend
+    command: ["pytest", "-v", "--tb=short"]
+    environment:
+      APP_ENV: test
+      REPLICA_ID: test-runner
+      DATABASE_URL: postgresql+asyncpg://test_user:test_password@postgres-test:5432/ticketing_test
+      REDIS_URL: redis://redis-test:6379/0
+      JWT_SECRET: test-secret-key
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy

@@ -1,0 +1,127 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ticketing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticketing_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-ticketing_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ticketing} -d ${POSTGRES_DB:-ticketing_db}"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  # api-1 runs DB migrations on startup and exposes healthcheck for api-2 and worker
+  api-1:
+    build:
+      context: ./backend
+    mem_limit: 512m
+    environment:
+      REPLICA_ID: api-1
+      RUN_MIGRATIONS: "true"
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-Admin1234!}
+      SEED_USER_EMAIL: ${SEED_USER_EMAIL:-user@example.com}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-User1234!}
+      SEED_VIEWER_EMAIL: ${SEED_VIEWER_EMAIL:-viewer@example.com}
+      SEED_VIEWER_PASSWORD: ${SEED_VIEWER_PASSWORD:-Viewer1234!}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api-2:
+    build:
+      context: ./backend
+    mem_limit: 512m
+    environment:
+      REPLICA_ID: api-2
+      RUN_MIGRATIONS: "false"
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
+    depends_on:
+      api-1:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    build:
+      context: ./backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      REPLICA_ID: worker-1
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      WORKER_POLL_INTERVAL_SECONDS: ${WORKER_POLL_INTERVAL_SECONDS:-1.0}
+    depends_on:
+      api-1:
+        condition: service_healthy
+
+  mock-payment:
+    build:
+      context: ./mock_payment
+    environment:
+      PAYMENT_WEBHOOK_CALLBACK_URL: ${PAYMENT_WEBHOOK_CALLBACK_URL:-http://nginx/api/v1/payments/webhook}
+      PAYMENT_DEFAULT_DELAY_MS: ${PAYMENT_DEFAULT_DELAY_MS:-200}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "${API_PORT:-80}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on:
+      api-1:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
+      mock-payment:
+        condition: service_healthy
+
+  # On-demand loadtest runner using Dockerized k6
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    volumes:
+      - ./loadtest:/scripts:ro
+    depends_on:
+      - nginx
+
+volumes:
+  pgdata:

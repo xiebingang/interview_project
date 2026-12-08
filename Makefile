@@ -1,0 +1,25 @@
+.PHONY: up down build logs test ps
+
+# Start all services in detached mode
+up:
+	docker compose up -d --build
+
+# Stop and remove containers
+down:
+	docker compose down
+
+# Stop and remove containers + volumes (clean reset)
+clean:
+	docker compose down -v
+
+# View logs from API and worker
+logs:
+	docker compose logs -f api-1 api-2 worker mock-payment
+
+# Run all automated tests against isolated Postgres & Redis in one command
+test:
+	docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test
+	docker compose -f docker-compose.test.yml down -v
+
+ps:
+	docker compose ps
