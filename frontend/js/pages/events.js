@@ -1,154 +1,304 @@
-/** Event Discovery (#/events), Event Management (#/manage/events), and Create/Edit Wizard. */
+/**
+ * Customer Event Discovery (#/events), Event Detail (#/events/:id),
+ * and Operations Event Management (#/ops/events) with Slide-Over Editor & 409 Conflict Diff.
+ */
 
 import { apiRequest } from '../api.js';
 import { canCreateEvents, canManageEvent, canReportEvent, getUser, isAdmin, isViewer } from '../auth.js';
-import { badgeHtml, closeModal, openModal, renderAccessDenied, renderAppShell, showToast, withButtonLoading } from '../ui.js';
-import { escapeHtml, formatCurrency, formatDateTime, formatRelativeTime, getLocalTimeZone, getSaleWindowState, toDateTimeLocalValue } from '../utils.js';
+import { iconSvg } from '../icons.js';
+import {
+  badgeHtml,
+  closeDrawer,
+  closeModal,
+  emptyStateHtml,
+  errorStateHtml,
+  openDrawer,
+  openModal,
+  renderAccessDenied,
+  renderOpsShell,
+  renderStorefrontShell,
+  showToast,
+  skeletonHtml,
+  withButtonLoading,
+} from '../ui.js';
+import {
+  escapeHtml,
+  formatCalendarBadge,
+  formatCurrency,
+  formatDateTime,
+  formatRelativeTime,
+  getLocalTimeZone,
+  getSaleWindowState,
+  normalizeOrder,
+  toDateTimeLocalValue,
+  unwrapList,
+} from '../utils.js';
 
-/** Browse Events discovery card grid (#/events). */
+/** Format remaining milliseconds into Dd HH:MM:SS for upcoming event countdowns. */
+function formatSaleCountdown(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return d > 0 ? `${d}d ${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+
+/** Check real seat availability for an event (returns { hasSeats, hasAvailable }). */
+async function probeEventAvailability(eventId) {
+  const [anyRes, availRes] = await Promise.all([
+    apiRequest(`/api/v1/events/${eventId}/seats?limit=1`, { suppressAuthModal: true }),
+    apiRequest(`/api/v1/events/${eventId}/seats?status=AVAILABLE&limit=1`, { suppressAuthModal: true }),
+  ]);
+  const hasSeats = anyRes.ok && (anyRes.data?.items?.length || 0) > 0;
+  const hasAvailable = availRes.ok && (availRes.data?.items?.length || 0) > 0;
+  return { hasSeats, hasAvailable, isSoldOut: hasSeats && !hasAvailable };
+}
+
+/* ============================================================================
+ * 1. CUSTOMER STOREFRONT: EVENT DISCOVERY (#/events)
+ * ============================================================================ */
 export async function renderBrowseEvents() {
+  let destroyed = false;
   const user = getUser();
-  const content = renderAppShell({
-    activeRoute: '#/events',
-    title: 'Discover Events',
-    description: 'Browse live concerts, conferences, and festivals. Open any event to view its real-time seat map.',
-    actionsHtml: canCreateEvents(user)
-      ? `<a href="#/manage/events/new" class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white">＋ Create Event</a>`
-      : '',
-  });
+  const content = renderStorefrontShell({ activeRoute: '#/events' });
 
   let nextCursor = null;
   let allItems = [];
+  const availabilityCache = new Map(); // eventId -> { hasSeats, hasAvailable, isSoldOut }
   let selectedCategory = '';
-  let onlyOpenSale = false;
+  let saleFilter = 'all'; // 'all' | 'open' | 'upcoming' | 'sold_out' | 'ended'
+  let sortBy = 'sale_start_at';
+  let sortOrder = 'asc';
   let searchQuery = '';
 
   content.innerHTML = `
-    <div class="space-y-5">
-      <!-- Filter Bar -->
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <input id="ev-search" type="search" placeholder="Search events by title..." class="bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none rounded-lg px-3 py-1.5 text-sm w-56" />
-          <div id="cat-chips" class="flex flex-wrap gap-1.5 text-xs">
-            ${['', 'music', 'tech', 'festival']
+    <div class="space-y-6">
+      <!-- Editorial Header -->
+      <div class="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-hairline">
+        <div>
+          <h1 class="text-2xl font-semibold tracking-tight text-zinc-100">Live Events</h1>
+          <p class="text-xs text-zinc-400 mt-1">Discover concerts, conferences, and festivals with real-time seat selection.</p>
+        </div>
+        ${canCreateEvents(user) ? `
+          <a href="#/ops/events?new=1" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-surface hover:bg-subtle border border-hairline text-xs text-zinc-200 transition">
+            ${iconSvg('plus', 'w-3.5 h-3.5 text-indigo-400')}
+            <span>Create Event</span>
+          </a>` : ''}
+      </div>
+
+      <!-- Search, Filter & Sort Toolbar -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          <div class="relative flex-1 max-w-xs">
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500">${iconSvg('search', 'w-3.5 h-3.5')}</span>
+            <input id="ev-search" type="search" placeholder="Search events or venues..."
+              class="w-full bg-surface border border-hairline focus:border-indigo-500 focus:outline-none rounded-md pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500" />
+          </div>
+          <div id="cat-pills" class="flex flex-wrap items-center gap-1 text-xs">
+            ${[
+              { val: '', label: 'All' },
+              { val: 'music', label: 'Music' },
+              { val: 'tech', label: 'Tech' },
+              { val: 'festival', label: 'Festival' },
+            ]
               .map(
-                (c) => `<button type="button" data-cat="${c}" class="px-3 py-1.5 rounded-full border transition ${
-                  c === '' ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
-                }">${c || 'All'}</button>`
+                (c) => `<button type="button" data-cat="${c.val}" class="px-2.5 py-1.5 rounded-md border text-xs transition ${
+                  c.val === '' ? 'bg-subtle border-stroke text-zinc-100 font-medium' : 'bg-transparent border-transparent text-zinc-400 hover:text-zinc-200'
+                }">${c.label}</button>`
               )
               .join('')}
           </div>
         </div>
-        <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-          <input id="toggle-open-sale" type="checkbox" class="rounded bg-slate-950 border-slate-700" />
-          <span>On sale now only</span>
-        </label>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <select id="ev-sale-filter" class="bg-surface border border-hairline rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500">
+            <option value="all">Status: All Published</option>
+            <option value="open">On Sale Now</option>
+            <option value="upcoming">Upcoming</option>
+            <option value="sold_out">Sold Out</option>
+            <option value="ended">Ended</option>
+          </select>
+          <select id="ev-sort" class="bg-surface border border-hairline rounded-md px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500">
+            <option value="sale_start_at:asc">Sort: Soonest Sale</option>
+            <option value="created_at:desc">Sort: Recently Added</option>
+            <option value="sale_start_at:desc">Sort: Latest Sale</option>
+          </select>
+        </div>
       </div>
 
-      <!-- Cards Grid -->
-      <div id="discover-grid" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      <!-- Event List -->
+      <div id="discover-list"></div>
 
       <div class="flex justify-center pt-2">
-        <button id="btn-discover-more" class="hidden px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200">Load More Events</button>
+        <button type="button" id="btn-discover-more" class="hidden px-4 py-2 rounded-md bg-surface hover:bg-subtle border border-hairline text-xs font-medium text-zinc-200">
+          Load More Events
+        </button>
       </div>
     </div>
   `;
 
-  const grid = content.querySelector('#discover-grid');
+  const listEl = content.querySelector('#discover-list');
   const moreBtn = content.querySelector('#btn-discover-more');
 
-  function renderCards() {
-    let visible = allItems;
-    if (onlyOpenSale) {
-      visible = visible.filter((ev) => getSaleWindowState(ev).state === 'open');
-    }
+  function renderList() {
+    const visible = allItems.filter((ev) => {
+      const probe = availabilityCache.get(ev.id);
+      const sale = getSaleWindowState(ev, Boolean(probe?.isSoldOut));
+      if (saleFilter !== 'all' && sale.state !== saleFilter) return false;
+      return true;
+    });
+
     if (!visible.length) {
-      grid.innerHTML = `
-        <div class="col-span-full bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center space-y-3">
-          <div class="text-slate-300 font-medium">No events match your current filters.</div>
-          <button type="button" id="btn-clear-filters" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-sky-300">Clear Filters</button>
-        </div>`;
-      grid.querySelector('#btn-clear-filters').onclick = () => {
+      listEl.innerHTML = emptyStateHtml({
+        icon: 'ticket',
+        title: 'No matching events',
+        description: 'Try clearing your search query or switching the availability filter.',
+        actionHtml: `<button type="button" id="btn-reset-discovery" class="px-3 py-1.5 rounded-md bg-subtle hover:bg-zinc-800 border border-stroke text-xs text-zinc-200">Reset Filters</button>`,
+      });
+      listEl.querySelector('#btn-reset-discovery')?.addEventListener('click', () => {
         searchQuery = '';
         selectedCategory = '';
-        onlyOpenSale = false;
+        saleFilter = 'all';
         content.querySelector('#ev-search').value = '';
-        content.querySelector('#toggle-open-sale').checked = false;
-        updateCategoryChipStyles();
+        content.querySelector('#ev-sale-filter').value = 'all';
+        syncCatPills();
         fetchEvents(true);
-      };
+      });
       return;
     }
 
-    grid.innerHTML = visible
-      .map((ev) => {
-        const sale = getSaleWindowState(ev);
-        const minPrice = ev.zones.length ? Math.min(...ev.zones.map((z) => z.price)) : 0;
-        const maxPrice = ev.zones.length ? Math.max(...ev.zones.map((z) => z.price)) : 0;
-        const priceLabel = minPrice === maxPrice ? formatCurrency(minPrice) : `${formatCurrency(minPrice)} – ${formatCurrency(maxPrice)}`;
-        return `
-          <article class="bg-slate-900 border border-slate-800 hover:border-sky-700/70 rounded-2xl p-5 flex flex-col justify-between gap-4 transition">
-            <div class="space-y-2.5">
-              <div class="flex items-center justify-between gap-2">
-                ${badgeHtml(ev.category, 'blue')}
-                ${badgeHtml(sale.label, sale.tone)}
-              </div>
-              <h2 class="text-base font-semibold text-slate-100 leading-snug">${escapeHtml(ev.title)}</h2>
-              <p class="text-xs text-slate-400 line-clamp-2">${escapeHtml(ev.description || 'Live ticketed event.')}</p>
-              <div class="text-xs text-slate-400 space-y-1 pt-1">
-                <div>📍 ${escapeHtml(ev.venue)}</div>
-                <div>🕒 ${escapeHtml(formatDateTime(ev.sale_start_at))}</div>
-                <div class="text-slate-200 font-medium">🎫 From ${escapeHtml(priceLabel)} · ${ev.zones.length} zone(s)</div>
-              </div>
-            </div>
-            <div class="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
-              <a href="#/events/${ev.id}" class="flex-1 text-center py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white transition">
-                ${isViewer(user) ? 'View Live Seat Map' : 'Select Seats'}
-              </a>
-              ${canReportEvent(ev, user) ? `<a href="#/reports?event_id=${ev.id}" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300" title="Sales Report">📊</a>` : ''}
-            </div>
-          </article>`;
-      })
-      .join('');
+    listEl.innerHTML = `
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        ${visible
+          .map((ev) => {
+            const probe = availabilityCache.get(ev.id);
+            const sale = getSaleWindowState(ev, Boolean(probe?.isSoldOut));
+            const cal = formatCalendarBadge(ev.sale_start_at);
+            const prices = (ev.zones || []).map((z) => z.price);
+            const minPrice = prices.length ? Math.min(...prices) : 0;
+            const maxPrice = prices.length ? Math.max(...prices) : 0;
+            const priceText = prices.length
+              ? minPrice === maxPrice
+                ? formatCurrency(minPrice)
+                : `From ${formatCurrency(minPrice)}`
+              : 'Pricing TBD';
+
+            const primaryLabel =
+              sale.state === 'open' && !isViewer(user)
+                ? 'Get Tickets'
+                : 'View Details';
+            const primaryHref =
+              sale.state === 'open' && !isViewer(user)
+                ? `#/events/${ev.id}`
+                : `#/events/${ev.id}`;
+
+            return `
+              <article class="group bg-surface border border-hairline hover:border-stroke rounded-lg p-5 flex flex-col justify-between gap-5 transition">
+                <div class="space-y-3.5">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-center gap-2.5">
+                      <div class="w-11 py-1 rounded-md bg-canvas border border-hairline text-center tabular-nums">
+                        <div class="text-[9px] font-semibold tracking-wider text-indigo-400">${escapeHtml(cal.month)}</div>
+                        <div class="text-sm font-semibold text-zinc-100 leading-tight">${escapeHtml(cal.day)}</div>
+                      </div>
+                      <div>
+                        <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">${escapeHtml(ev.category)}</span>
+                        <div class="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                          ${iconSvg('mapPin', 'w-3 h-3 text-zinc-500')}
+                          <span class="truncate max-w-[175px]">${escapeHtml(ev.venue)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    ${badgeHtml(sale.label, sale.tone, sale.state === 'open')}
+                  </div>
+
+                  <div>
+                    <a href="#/events/${ev.id}" class="text-base font-semibold text-zinc-100 group-hover:text-indigo-300 transition leading-snug line-clamp-1">
+                      ${escapeHtml(ev.title)}
+                    </a>
+                    <p class="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
+                      ${escapeHtml(ev.description || 'Live event with reserved seating.')}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="pt-3.5 border-t border-hairline flex items-center justify-between gap-3">
+                  <div class="tabular-nums">
+                    <div class="text-[10px] uppercase tracking-wider text-zinc-500">Tickets</div>
+                    <div class="text-sm font-semibold text-zinc-100">${escapeHtml(priceText)}</div>
+                  </div>
+                  <a href="${primaryHref}" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-medium transition ${
+                    sale.state === 'open' && !isViewer(user)
+                      ? 'bg-indigo-500 hover:bg-indigo-400 text-white'
+                      : 'bg-subtle hover:bg-zinc-800 border border-stroke text-zinc-200'
+                  }">
+                    <span>${primaryLabel}</span>
+                    ${iconSvg('arrowRight', 'w-3.5 h-3.5')}
+                  </a>
+                </div>
+              </article>`;
+          })
+          .join('')}
+      </div>`;
   }
 
   async function fetchEvents(reset = true) {
     if (reset) {
       nextCursor = null;
       allItems = [];
-      grid.innerHTML = `<div class="col-span-full text-center py-10 text-xs text-slate-400">Loading events...</div>`;
+      listEl.innerHTML = skeletonHtml(6, 'h-28');
     }
-    const params = new URLSearchParams({ limit: '12', sort_by: 'created_at', sort_order: 'desc' });
+    // Customer storefront shows PUBLISHED events cleanly (drafts belong in Organizer/Ops Events)
+    const params = new URLSearchParams({
+      limit: '12',
+      status: 'PUBLISHED',
+      sort_by: sortBy,
+      sort_order: sortOrder,
+    });
     if (searchQuery) params.set('q', searchQuery);
     if (selectedCategory) params.set('category', selectedCategory);
-    // Viewers browse Published events by default (UX convenience; backend enforces read-only)
-    if (isViewer(user)) params.set('status', 'PUBLISHED');
     if (nextCursor) params.set('cursor', nextCursor);
 
     const res = await apiRequest(`/api/v1/events?${params}`);
+    if (destroyed) return;
     if (!res.ok) {
-      showToast('Failed to load events', res.errorMessage, 'err', res.reqId);
+      listEl.innerHTML = errorStateHtml({ title: 'Could not load events', message: res.errorMessage, retryId: 'btn-retry-ev' });
+      listEl.querySelector('#btn-retry-ev')?.addEventListener('click', () => fetchEvents(true));
       return;
     }
-    allItems = reset ? res.data.items : [...allItems, ...res.data.items];
-    nextCursor = res.data.next_cursor;
+
+    const batch = res.data?.items || [];
+    allItems = reset ? batch : [...allItems, ...batch];
+    nextCursor = res.data?.next_cursor || null;
     moreBtn.classList.toggle('hidden', !nextCursor);
-    renderCards();
+
+    // Probe real seat inventory in parallel for newly loaded events to badge Sold Out accurately
+    await Promise.all(
+      batch
+        .filter((ev) => !availabilityCache.has(ev.id))
+        .map(async (ev) => {
+          const info = await probeEventAvailability(ev.id);
+          availabilityCache.set(ev.id, info);
+        })
+    );
+    if (!destroyed) renderList();
   }
 
-  function updateCategoryChipStyles() {
-    content.querySelectorAll('#cat-chips button').forEach((b) => {
+  function syncCatPills() {
+    content.querySelectorAll('#cat-pills button').forEach((b) => {
       const active = b.dataset.cat === selectedCategory;
-      b.className = `px-3 py-1.5 rounded-full border transition ${
-        active ? 'bg-sky-600 border-sky-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+      b.className = `px-2.5 py-1.5 rounded-md border text-xs transition ${
+        active ? 'bg-subtle border-stroke text-zinc-100 font-medium' : 'bg-transparent border-transparent text-zinc-400 hover:text-zinc-200'
       }`;
     });
   }
 
-  content.querySelectorAll('#cat-chips button').forEach((btn) => {
+  content.querySelectorAll('#cat-pills button').forEach((btn) => {
     btn.onclick = () => {
       selectedCategory = btn.dataset.cat;
-      updateCategoryChipStyles();
+      syncCatPills();
       fetchEvents(true);
     };
   });
@@ -159,569 +309,788 @@ export async function renderBrowseEvents() {
     searchTimer = setTimeout(() => {
       searchQuery = e.target.value.trim();
       fetchEvents(true);
-    }, 300);
+    }, 260);
   });
 
-  content.querySelector('#toggle-open-sale').onchange = (e) => {
-    onlyOpenSale = e.target.checked;
-    renderCards();
+  content.querySelector('#ev-sale-filter').onchange = (e) => {
+    saleFilter = e.target.value;
+    renderList();
+  };
+
+  content.querySelector('#ev-sort').onchange = (e) => {
+    const [sb, so] = e.target.value.split(':');
+    sortBy = sb;
+    sortOrder = so;
+    fetchEvents(true);
   };
 
   moreBtn.onclick = () => fetchEvents(false);
   await fetchEvents(true);
-  return () => {};
+
+  return () => {
+    destroyed = true;
+    clearTimeout(searchTimer);
+  };
 }
 
-/** Event Management dashboard (#/manage/events) for Users (own) & Admins (all). */
-export async function renderManageEvents() {
+/* ============================================================================
+ * 2. CUSTOMER STOREFRONT: DEDICATED EVENT DETAIL PAGE (#/events/:id)
+ * ============================================================================ */
+export async function renderEventDetailPage(eventId) {
+  let destroyed = false;
+  let countdownTimer = null;
   const user = getUser();
-  if (!canCreateEvents(user)) {
-    renderAccessDenied('Only User and Admin accounts can manage events.');
+  const viewer = isViewer(user);
+  const content = renderStorefrontShell({ activeRoute: '#/events' });
+  content.innerHTML = skeletonHtml(4, 'h-24');
+
+  const evRes = await apiRequest(`/api/v1/events/${eventId}`);
+  if (destroyed) return () => {};
+  if (!evRes.ok) {
+    content.innerHTML = errorStateHtml({ title: 'Event unavailable', message: evRes.errorMessage });
     return () => {};
   }
 
-  const content = renderAppShell({
-    activeRoute: '#/manage/events',
-    title: isAdmin(user) ? 'All Events Management' : 'My Events',
-    description: isAdmin(user)
-      ? 'Manage all events, bulk seat imports, publishing, and sales reports across the platform.'
-      : 'Create, edit, import seats, publish, and track sales for events you own.',
-    actionsHtml: `<a href="#/manage/events/new" class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white">＋ Create Event</a>`,
-  });
+  const ev = evRes.data;
+  const zones = ev.zones || [];
 
-  let nextCursor = null;
-  let items = [];
-  let statusFilter = '';
-  let sortBy = 'created_at';
-  let q = '';
+  // Probe per-zone live availability counts + user's active orders in parallel
+  const [zoneAvailEntries, ordersRes] = await Promise.all([
+    Promise.all(
+      zones.map(async (z) => {
+        const [allZ, availZ] = await Promise.all([
+          apiRequest(`/api/v1/events/${eventId}/seats?zone_code=${encodeURIComponent(z.code)}&limit=500`, { suppressAuthModal: true }),
+          apiRequest(`/api/v1/events/${eventId}/seats?zone_code=${encodeURIComponent(z.code)}&status=AVAILABLE&limit=500`, { suppressAuthModal: true }),
+        ]);
+        const totalLoaded = allZ.ok ? (allZ.data?.items?.length || 0) : 0;
+        const totalPlus = allZ.ok && allZ.data?.next_cursor ? '+' : '';
+        const availLoaded = availZ.ok ? (availZ.data?.items?.length || 0) : 0;
+        const availPlus = availZ.ok && availZ.data?.next_cursor ? '+' : '';
+        return [z.code, { totalLoaded, totalPlus, availLoaded, availPlus }];
+      })
+    ),
+    !viewer ? apiRequest(`/api/v1/orders?event_id=${eventId}&limit=50`, { suppressAuthModal: true }) : Promise.resolve({ ok: false }),
+  ]);
+
+  if (destroyed) return () => {};
+  const zoneStats = new Map(zoneAvailEntries);
+  const totalSeatsAny = Array.from(zoneStats.values()).reduce((s, x) => s + x.totalLoaded, 0);
+  const totalAvailAny = Array.from(zoneStats.values()).reduce((s, x) => s + x.availLoaded, 0);
+  const isSoldOut = totalSeatsAny > 0 && totalAvailAny === 0;
+  const sale = getSaleWindowState(ev, isSoldOut);
+
+  const userOrders = ordersRes.ok ? unwrapList(ordersRes.data).map(normalizeOrder) : [];
+  const pendingOrder = userOrders.find(
+    (o) => o.status === 'PENDING_PAYMENT' && new Date(o.expires_at).getTime() > Date.now()
+  );
+
+  const tz = getLocalTimeZone();
 
   content.innerHTML = `
-    <div class="space-y-4">
-      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-3 text-xs">
-        <input id="m-search" placeholder="Filter by title..." class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 flex-1 min-w-[180px]" />
-        <select id="m-status" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5">
-          <option value="">All Status</option>
-          <option value="DRAFT">Draft</option>
-          <option value="PUBLISHED">Published</option>
-        </select>
-        <select id="m-sort" class="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5">
-          <option value="created_at">Sort: Created Date</option>
-          <option value="sale_start_at">Sort: Sale Start</option>
-        </select>
-        <button id="m-apply" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 font-medium">Refresh</button>
-      </div>
-
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="bg-slate-950/70 border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[10px]">
-              <tr>
-                <th class="px-4 py-3">Event</th>
-                <th class="px-4 py-3">Venue &amp; Sale Window</th>
-                <th class="px-4 py-3">Status</th>
-                <th class="px-4 py-3">Zones / Pricing</th>
-                <th class="px-4 py-3">Updated</th>
-                <th class="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="manage-tbody" class="divide-y divide-slate-800/80"></tbody>
-          </table>
+    <div class="space-y-6">
+      <!-- Breadcrumb & Organizer Shortcut -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+        <div class="flex items-center gap-1.5">
+          <a href="#/events" class="hover:text-zinc-100 inline-flex items-center gap-1">${iconSvg('arrowLeft', 'w-3.5 h-3.5')} Events</a>
+          <span>/</span>
+          <span class="text-zinc-200 truncate max-w-xs">${escapeHtml(ev.title)}</span>
+        </div>
+        <div class="flex items-center gap-2">
+          ${canManageEvent(ev, user) ? `<a href="#/ops/events?edit=${ev.id}" class="px-2.5 py-1 rounded-md bg-surface hover:bg-subtle border border-hairline text-zinc-300">Manage Event</a>` : ''}
+          ${canReportEvent(ev, user) ? `<a href="#/ops/reports?event_id=${ev.id}" class="px-2.5 py-1 rounded-md bg-surface hover:bg-subtle border border-hairline text-zinc-300">Sales Report</a>` : ''}
         </div>
       </div>
 
-      <div class="flex justify-center">
-        <button id="btn-m-more" class="hidden px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Load More (Cursor)</button>
+      ${pendingOrder ? `
+        <div class="px-4 py-3 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="text-amber-200">
+            <span class="font-semibold">Active Seat Reservation:</span>
+            You have ${pendingOrder.items.length} reserved ticket(s) (${formatCurrency(pendingOrder.total_amount)}) awaiting payment.
+          </div>
+          <a href="#/events/${ev.id}/book" class="px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold">
+            Resume Checkout
+          </a>
+        </div>` : ''}
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <!-- Left 7 Cols: Event Overview & Details -->
+        <div class="lg:col-span-7 space-y-6">
+          <div class="space-y-3 pb-6 border-b border-hairline">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-medium uppercase tracking-wider text-indigo-400">${escapeHtml(ev.category)}</span>
+              <span class="text-zinc-600">&middot;</span>
+              ${badgeHtml(sale.label, sale.tone, sale.state === 'open')}
+            </div>
+            <h1 class="text-2xl sm:text-3xl font-semibold tracking-tight text-zinc-100 leading-tight">${escapeHtml(ev.title)}</h1>
+            <p class="text-sm text-zinc-300 leading-relaxed whitespace-pre-line">${escapeHtml(ev.description || 'Official ticketed event with real-time seat selection.')}</p>
+          </div>
+
+          <!-- Venue & Sale Schedule -->
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div class="p-4 rounded-lg bg-surface border border-hairline space-y-1">
+              <div class="text-[11px] font-medium uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                ${iconSvg('mapPin', 'w-3.5 h-3.5')} Venue
+              </div>
+              <div class="text-sm font-medium text-zinc-100 pt-0.5">${escapeHtml(ev.venue)}</div>
+            </div>
+            <div class="p-4 rounded-lg bg-surface border border-hairline space-y-1 tabular-nums">
+              <div class="text-[11px] font-medium uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                ${iconSvg('clock', 'w-3.5 h-3.5')} Sale Schedule (${escapeHtml(tz)})
+              </div>
+              <div class="text-xs text-zinc-200 pt-0.5">Opens: <span class="font-mono">${escapeHtml(formatDateTime(ev.sale_start_at, tz))}</span></div>
+              <div class="text-xs text-zinc-400">Closes: <span class="font-mono">${escapeHtml(formatDateTime(ev.sale_end_at, tz))}</span></div>
+            </div>
+          </div>
+
+          <!-- Purchase Policy -->
+          <div class="space-y-2 pt-2">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-400">Booking Rules &amp; Fees</h2>
+            <ul class="text-xs text-zinc-400 space-y-1.5 list-disc list-inside leading-relaxed">
+              <li>Select exact seats on the interactive stadium map or auto-assign best available seats by zone.</li>
+              <li>Purchase limit: <span class="text-zinc-200 font-medium">1 to 4 tickets per order</span>, maximum <span class="text-zinc-200 font-medium">4 tickets per account</span> for this event.</li>
+              <li>A transparent <span class="text-zinc-200 font-medium">5% service fee</span> (rounded to the nearest dollar) applies at checkout.</li>
+              <li>Reserved seats are held exclusively during checkout until payment completes or the hold timer expires.</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- Right 5 Cols: Ticket Zones & Booking Entry CTA -->
+        <aside class="lg:col-span-5 bg-surface border border-hairline rounded-lg p-5 space-y-5 lg:sticky lg:top-20">
+          <div class="flex items-center justify-between border-b border-hairline pb-3.5">
+            <div>
+              <h2 class="text-sm font-semibold text-zinc-100">Ticket Zones &amp; Pricing</h2>
+              <p class="text-[11px] text-zinc-400 mt-0.5">Live seat availability across sections</p>
+            </div>
+            ${sale.state === 'upcoming' ? `
+              <div class="text-right tabular-nums">
+                <div class="text-[10px] uppercase tracking-wider text-zinc-500">Opens In</div>
+                <div id="detail-countdown" class="text-xs font-mono font-semibold text-indigo-300">--:--:--</div>
+              </div>` : ''}
+          </div>
+
+          <div class="divide-y divide-hairline">
+            ${zones
+              .map((z) => {
+                const st = zoneStats.get(z.code) || { totalLoaded: 0, availLoaded: 0, availPlus: '' };
+                const availBadge =
+                  st.totalLoaded === 0
+                    ? badgeHtml('No seats loaded', 'gray')
+                    : st.availLoaded === 0
+                    ? badgeHtml('Sold Out', 'red')
+                    : badgeHtml(`${st.availLoaded}${st.availPlus} available`, 'green');
+                return `
+                  <div class="py-3 flex items-center justify-between gap-3">
+                    <div>
+                      <div class="text-xs font-semibold text-zinc-100">Zone ${escapeHtml(z.code)} &mdash; ${escapeHtml(z.name)}</div>
+                      <div class="mt-1">${availBadge}</div>
+                    </div>
+                    <div class="text-right tabular-nums">
+                      <div class="text-sm font-mono font-semibold text-zinc-100">${formatCurrency(z.price)}</div>
+                      <div class="text-[10px] text-zinc-500">+ 5% fee</div>
+                    </div>
+                  </div>`;
+              })
+              .join('')}
+          </div>
+
+          <div class="pt-1 space-y-2">
+            <a href="#/events/${ev.id}/book" class="w-full py-2.5 px-4 rounded-md font-medium text-xs flex items-center justify-center gap-2 transition ${
+              sale.state === 'open' && !viewer
+                ? 'bg-indigo-500 hover:bg-indigo-400 text-white'
+                : 'bg-subtle hover:bg-zinc-800 border border-stroke text-zinc-200'
+            }">
+              <span>${
+                viewer
+                  ? 'Inspect Live Seat Map (Read-Only)'
+                  : pendingOrder
+                  ? 'Resume Reserved Seats'
+                  : sale.state === 'open'
+                  ? 'Select Seats & Book'
+                  : 'Preview Interactive Seat Map'
+              }</span>
+              ${iconSvg('arrowRight', 'w-3.5 h-3.5')}
+            </a>
+            ${viewer ? `<p class="text-[11px] text-zinc-500 text-center">Signed in as Viewer (read-only mode).</p>` : ''}
+          </div>
+        </aside>
       </div>
     </div>
   `;
 
-  const tbody = content.querySelector('#manage-tbody');
+  if (sale.state === 'upcoming') {
+    const startMs = new Date(ev.sale_start_at).getTime();
+    const tick = () => {
+      const el = content.querySelector('#detail-countdown');
+      if (!el) return;
+      const diff = startMs - Date.now();
+      el.textContent = formatSaleCountdown(diff);
+    };
+    tick();
+    countdownTimer = setInterval(tick, 1000);
+  }
+
+  return () => {
+    destroyed = true;
+    clearInterval(countdownTimer);
+  };
+}
+
+/* ============================================================================
+ * 3. OPERATIONS CONSOLE: EVENT MANAGEMENT (#/ops/events)
+ * ============================================================================ */
+export async function renderManageEvents(queryParams = new URLSearchParams()) {
+  const user = getUser();
+  if (!canCreateEvents(user)) {
+    renderAccessDenied('Only User and Admin accounts can create or manage events.');
+    return () => {};
+  }
+
+  let destroyed = false;
+  let nextCursor = null;
+  let items = [];
+  let statusFilter = '';
+  let sortBy = 'created_at';
+  let sortOrder = 'desc';
+  let q = '';
+
+  const content = renderOpsShell({
+    activeRoute: '#/ops/events',
+    title: 'Events',
+    description: isAdmin(user)
+      ? 'Manage event catalog, pricing zones, publishing state, and seat imports across all organizers.'
+      : 'Manage events you created, configure pricing zones, import seats, and publish to the storefront.',
+    breadcrumbs: [{ label: 'Operations', href: '#/ops/overview' }, { label: 'Events' }],
+    actionsHtml: `
+      <button type="button" id="btn-new-event" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white transition">
+        ${iconSvg('plus', 'w-3.5 h-3.5')}
+        <span>New Event</span>
+      </button>`,
+  });
+
+  content.innerHTML = `
+    <div class="space-y-4">
+      <!-- Filter Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+          <div class="relative w-64">
+            <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">${iconSvg('search', 'w-3.5 h-3.5')}</span>
+            <input id="m-search" type="search" placeholder="Filter by title..."
+              class="w-full bg-surface border border-hairline focus:border-indigo-500 focus:outline-none rounded-md pl-8 pr-3 py-1.5 text-xs text-zinc-100" />
+          </div>
+          <select id="m-status" class="bg-surface border border-hairline rounded-md px-2.5 py-1.5 text-xs text-zinc-200">
+            <option value="">All Statuses</option>
+            <option value="DRAFT">Draft</option>
+            <option value="PUBLISHED">Published</option>
+          </select>
+          <select id="m-sort" class="bg-surface border border-hairline rounded-md px-2.5 py-1.5 text-xs text-zinc-200">
+            <option value="created_at:desc">Created: Newest</option>
+            <option value="created_at:asc">Created: Oldest</option>
+            <option value="sale_start_at:asc">Sale Start: Earliest</option>
+            <option value="sale_start_at:desc">Sale Start: Latest</option>
+          </select>
+        </div>
+        <button type="button" id="m-refresh" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-surface hover:bg-subtle border border-hairline text-xs text-zinc-300">
+          ${iconSvg('refresh', 'w-3.5 h-3.5')} <span>Refresh</span>
+        </button>
+      </div>
+
+      <!-- High-Density Events Table -->
+      <div id="ops-events-wrap" class="bg-surface border border-hairline rounded-lg overflow-hidden"></div>
+
+      <div class="flex justify-center">
+        <button type="button" id="btn-m-more" class="hidden px-3.5 py-1.5 rounded-md bg-surface hover:bg-subtle border border-hairline text-xs text-zinc-300">
+          Load Next Page
+        </button>
+      </div>
+    </div>
+  `;
+
+  const wrap = content.querySelector('#ops-events-wrap');
   const moreBtn = content.querySelector('#btn-m-more');
 
-  async function openPublishModal(ev) {
-    // Quickly check if at least 1 seat exists before publishing
-    const seatCheck = await apiRequest(`/api/v1/events/${ev.id}/seats?limit=1`);
-    const hasSeats = seatCheck.ok && seatCheck.data.items.length > 0;
-    const modal = openModal({
-      title: `Publish "${ev.title}"?`,
-      subtitle: 'Review the pre-flight checklist before making this event live.',
-      bodyHtml: `
-        <div class="space-y-3 text-xs">
-          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-            <div class="flex items-center justify-between"><span>Pricing zones configured (${ev.zones.length})</span><span class="text-emerald-400 font-semibold">✓ Ready</span></div>
-            <div class="flex items-center justify-between"><span>Seats imported</span><span class="${hasSeats ? 'text-emerald-400' : 'text-amber-300'} font-semibold">${hasSeats ? '✓ Seats present' : '⚠ 0 seats (map will be empty)'}</span></div>
-            <div class="flex items-center justify-between"><span>Sale start</span><span class="font-mono text-slate-300">${escapeHtml(formatDateTime(ev.sale_start_at))}</span></div>
-          </div>
-          <div class="p-3 rounded-xl bg-amber-950/50 border border-amber-800/80 text-amber-200">
-            <b>Important:</b> Once published, bulk seat imports are locked and can no longer be uploaded to this event.
-          </div>
-        </div>`,
-      footerHtml: `
-        <button type="button" id="pub-cancel" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Cancel</button>
-        <button type="button" id="pub-confirm" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">Confirm &amp; Publish</button>
-      `,
-    });
-    modal.querySelector('#pub-cancel').onclick = closeModal;
-    modal.querySelector('#pub-confirm').onclick = async (e) => {
-      await withButtonLoading(e.target, 'Publishing...', async () => {
-        const res = await apiRequest(`/api/v1/events/${ev.id}/publish`, { method: 'POST' });
-        if (!res.ok) {
-          showToast('Publish Failed', res.errorMessage, 'err', res.reqId);
-          return;
-        }
-        closeModal();
-        showToast('Event Published', `"${ev.title}" is now live.`, 'ok', res.reqId);
-        await load(true);
-      });
-    };
-  }
-
-  function openDeleteModal(ev) {
-    const modal = openModal({
-      title: `Delete "${ev.title}"?`,
-      subtitle: 'This action cannot be undone. Events with existing orders are protected.',
-      bodyHtml: `
-        <div class="space-y-3 text-xs">
-          <p class="text-slate-300">Type <span class="font-mono text-rose-300 font-semibold">${escapeHtml(ev.title)}</span> to confirm deletion:</p>
-          <input id="del-confirm-input" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-sm" placeholder="Enter exact event title" />
-          <div id="del-error" class="hidden p-2.5 rounded-lg bg-rose-950/70 border border-rose-800 text-rose-200"></div>
-        </div>`,
-      footerHtml: `
-        <button type="button" id="del-cancel" class="px-3.5 py-2 rounded-lg bg-slate-800 text-xs">Cancel</button>
-        <button type="button" id="del-submit" disabled class="px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-600 disabled:opacity-40 text-xs font-semibold text-white">Delete Event</button>
-      `,
-    });
-    const inp = modal.querySelector('#del-confirm-input');
-    const sub = modal.querySelector('#del-submit');
-    inp.addEventListener('input', () => {
-      sub.disabled = inp.value.trim() !== ev.title;
-    });
-    modal.querySelector('#del-cancel').onclick = closeModal;
-    sub.onclick = async () => {
-      await withButtonLoading(sub, 'Deleting...', async () => {
-        const res = await apiRequest(`/api/v1/events/${ev.id}`, { method: 'DELETE' });
-        if (!res.ok) {
-          const errEl = modal.querySelector('#del-error');
-          errEl.textContent = res.errorMessage;
-          errEl.classList.remove('hidden');
-          showToast('Delete Blocked', res.errorMessage, 'warn', res.reqId);
-          return;
-        }
-        closeModal();
-        showToast('Event Deleted', `"${ev.title}" removed.`, 'ok', res.reqId);
-        await load(true);
-      });
-    };
-  }
-
-  function renderRows() {
-    // Non-admin users see only events they own in "My Events"
-    const scoped = isAdmin(user) ? items : items.filter((e) => e.owner_id === user.id);
-    if (!scoped.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="px-4 py-10 text-center text-slate-400">
-        No manageable events found. <a href="#/manage/events/new" class="text-sky-400 underline ml-1">Create your first event</a>.
-      </td></tr>`;
-      return;
-    }
-    tbody.innerHTML = scoped
-      .map((ev) => {
-        const sale = getSaleWindowState(ev);
-        const minP = ev.zones.length ? Math.min(...ev.zones.map((z) => z.price)) : 0;
-        const maxP = ev.zones.length ? Math.max(...ev.zones.map((z) => z.price)) : 0;
-        const manageable = canManageEvent(ev, user);
-        return `
-          <tr class="hover:bg-slate-800/30 transition">
-            <td class="px-4 py-3.5">
-              <div class="font-semibold text-slate-100">#${ev.id} ${escapeHtml(ev.title)}</div>
-              <div class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(ev.category)} · owner #${ev.owner_id}</div>
-            </td>
-            <td class="px-4 py-3.5 text-slate-300">
-              <div>${escapeHtml(ev.venue)}</div>
-              <div class="text-[11px] text-slate-500 font-mono mt-0.5">${escapeHtml(formatDateTime(ev.sale_start_at))}</div>
-            </td>
-            <td class="px-4 py-3.5 space-y-1">
-              <div>${badgeHtml(ev.status, ev.status === 'PUBLISHED' ? 'green' : 'gray')}</div>
-              ${ev.status === 'PUBLISHED' ? `<div>${badgeHtml(sale.label, sale.tone)}</div>` : ''}
-            </td>
-            <td class="px-4 py-3.5 font-mono text-slate-300">
-              <div>${ev.zones.length} zone(s)</div>
-              <div class="text-[11px] text-slate-400">${formatCurrency(minP)} – ${formatCurrency(maxP)}</div>
-            </td>
-            <td class="px-4 py-3.5 text-slate-400 font-mono text-[11px]">
-              <div>${formatRelativeTime(ev.updated_at)}</div>
-              <div class="text-slate-500">v${ev.version}</div>
-            </td>
-            <td class="px-4 py-3.5 text-right">
-              <div class="inline-flex flex-wrap justify-end gap-1.5">
-                <a href="#/events/${ev.id}" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200">View</a>
-                ${manageable ? `<a href="#/manage/events/${ev.id}/edit" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300">Edit</a>` : ''}
-                ${manageable && ev.status === 'DRAFT' ? `<a href="#/manage/events/${ev.id}/import" class="px-2.5 py-1 rounded bg-sky-900/60 hover:bg-sky-800 text-sky-200">Import Seats</a>` : ''}
-                ${manageable && ev.status === 'DRAFT' ? `<button type="button" data-pub="${ev.id}" class="px-2.5 py-1 rounded bg-emerald-800 hover:bg-emerald-700 text-emerald-100">Publish</button>` : ''}
-                ${canReportEvent(ev, user) ? `<a href="#/reports?event_id=${ev.id}" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300">Report</a>` : ''}
-                ${manageable ? `<button type="button" data-del="${ev.id}" class="px-2.5 py-1 rounded bg-rose-950 hover:bg-rose-900 text-rose-300">Delete</button>` : ''}
-              </div>
-            </td>
-          </tr>`;
-      })
-      .join('');
-
-    tbody.querySelectorAll('button[data-pub]').forEach((b) => {
-      const ev = items.find((x) => x.id === Number(b.dataset.pub));
-      b.onclick = () => openPublishModal(ev);
-    });
-    tbody.querySelectorAll('button[data-del]').forEach((b) => {
-      const ev = items.find((x) => x.id === Number(b.dataset.del));
-      b.onclick = () => openDeleteModal(ev);
-    });
-  }
-
-  async function load(reset = true) {
+  async function fetchManagedEvents(reset = true) {
     if (reset) {
       nextCursor = null;
       items = [];
-      tbody.innerHTML = `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-400">Loading...</td></tr>`;
+      wrap.innerHTML = `<div class="p-4">${skeletonHtml(5, 'h-10')}</div>`;
     }
-    const params = new URLSearchParams({ limit: '20', sort_by: sortBy, sort_order: 'desc' });
+    const params = new URLSearchParams({ limit: '25', sort_by: sortBy, sort_order: sortOrder });
     if (q) params.set('q', q);
     if (statusFilter) params.set('status', statusFilter);
     if (nextCursor) params.set('cursor', nextCursor);
 
     const res = await apiRequest(`/api/v1/events?${params}`);
-    if (!res.ok) return showToast('Failed to load events', res.errorMessage, 'err', res.reqId);
-    items = reset ? res.data.items : [...items, ...res.data.items];
-    nextCursor = res.data.next_cursor;
-    moreBtn.classList.toggle('hidden', !nextCursor);
-    renderRows();
-  }
-
-  content.querySelector('#m-apply').onclick = () => {
-    q = content.querySelector('#m-search').value.trim();
-    statusFilter = content.querySelector('#m-status').value;
-    sortBy = content.querySelector('#m-sort').value;
-    load(true);
-  };
-  moreBtn.onclick = () => load(false);
-  await load(true);
-  return () => {};
-}
-
-/** 4-Step Event Create / Edit Wizard with Optimistic Locking 409 Diff Modal. */
-export async function renderEventWizard(eventId = null) {
-  const user = getUser();
-  if (!canCreateEvents(user)) {
-    renderAccessDenied('Only User and Admin accounts can create or edit events.');
-    return () => {};
-  }
-
-  const isEdit = eventId !== null;
-  let original = null;
-  if (isEdit) {
-    const res = await apiRequest(`/api/v1/events/${eventId}`);
-    if (res.status === 403) {
-      renderAccessDenied('You do not have permission to edit this event.');
-      return () => {};
-    }
+    if (destroyed) return;
     if (!res.ok) {
-      showToast('Event Not Found', res.errorMessage, 'err', res.reqId);
-      location.hash = '#/manage/events';
-      return () => {};
+      wrap.innerHTML = `<div class="p-4">${errorStateHtml({ message: res.errorMessage })}</div>`;
+      return;
     }
-    original = res.data;
-    if (!canManageEvent(original, user)) {
-      renderAccessDenied('Only the event owner or an Admin can edit this event.');
-      return () => {};
+
+    let batch = res.data?.items || [];
+    // Scope regular User's view to events they own (Admin sees all)
+    if (!isAdmin(user)) {
+      batch = batch.filter((ev) => ev.owner_id === user.id);
     }
+    items = reset ? batch : [...items, ...batch];
+    nextCursor = res.data?.next_cursor || null;
+    moreBtn.classList.toggle('hidden', !nextCursor);
+    renderTable();
   }
 
-  const content = renderAppShell({
-    activeRoute: '#/manage/events',
-    title: isEdit ? `Edit Event #${original.id}` : 'Create New Event',
-    description: isEdit
-      ? `Editing version v${original.version} with optimistic locking protection.`
-      : 'Configure event details, sale schedule, and ticket pricing zones.',
-    breadcrumbs: [
-      { label: 'My Events', href: '#/manage/events' },
-      { label: isEdit ? `Edit #${original.id}` : 'New Event' },
-    ],
-  });
+  function renderTable() {
+    if (!items.length) {
+      wrap.innerHTML = `<div class="p-6">${emptyStateHtml({
+        icon: 'events',
+        title: 'No events found',
+        description: isAdmin(user)
+          ? 'No events match your active filters.'
+          : 'You have not created any events yet. Create a draft event to configure zones and import seats.',
+        actionHtml: `<button type="button" id="btn-empty-create" class="px-3 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">Create First Event</button>`,
+      })}</div>`;
+      wrap.querySelector('#btn-empty-create')?.addEventListener('click', () => openEventEditorDrawer(null));
+      return;
+    }
 
-  const now = new Date();
-  const state = {
-    step: 1,
-    version: original?.version || 1,
-    title: original?.title || '',
-    category: original?.category || 'music',
-    description: original?.description || '',
-    venue: original?.venue || '',
-    sale_start_at: toDateTimeLocalValue(original?.sale_start_at || new Date(now.getTime() - 3600000).toISOString()),
-    sale_end_at: toDateTimeLocalValue(original?.sale_end_at || new Date(now.getTime() + 14 * 86400000).toISOString()),
-    zones: original?.zones?.map((z) => ({ code: z.code, name: z.name, price: z.price })) || [
-      { code: 'VIP', name: 'VIP Front', price: 5800 },
-      { code: 'A', name: 'Section A', price: 3200 },
-    ],
-  };
+    wrap.innerHTML = `
+      <div class="overflow-x-auto">
+        <table class="ops-table w-full text-left text-xs">
+          <thead class="bg-canvas/60 border-b border-hairline text-[11px] font-medium text-zinc-400">
+            <tr>
+              <th class="px-4 py-2.5">Event</th>
+              <th class="px-4 py-2.5">Venue</th>
+              <th class="px-4 py-2.5">Sale Window</th>
+              <th class="px-4 py-2.5">Zones</th>
+              <th class="px-4 py-2.5">Status</th>
+              <th class="px-4 py-2.5">Updated</th>
+              <th class="px-4 py-2.5 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-hairline">
+            ${items
+              .map((ev) => {
+                const sale = getSaleWindowState(ev);
+                const editable = canManageEvent(ev, user);
+                const zoneSummary = (ev.zones || []).map((z) => `${z.code} (${formatCurrency(z.price)})`).join(', ');
+                return `
+                  <tr class="hover:bg-subtle/40 transition">
+                    <td class="px-4 py-3">
+                      <div class="font-medium text-zinc-100">
+                        <a href="#/events/${ev.id}" class="hover:text-indigo-300">${escapeHtml(ev.title)}</a>
+                      </div>
+                      <div class="text-[11px] text-zinc-500 font-mono tabular-nums">#${ev.id} &middot; ${escapeHtml(ev.category)} &middot; v${ev.version}</div>
+                    </td>
+                    <td class="px-4 py-3 text-zinc-300 max-w-[160px] truncate">${escapeHtml(ev.venue)}</td>
+                    <td class="px-4 py-3 font-mono text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
+                      <div>${escapeHtml(formatDateTime(ev.sale_start_at))}</div>
+                      <div class="text-zinc-500">to ${escapeHtml(formatDateTime(ev.sale_end_at))}</div>
+                    </td>
+                    <td class="px-4 py-3 text-zinc-300 max-w-[180px] truncate tabular-nums" title="${escapeHtml(zoneSummary)}">
+                      ${escapeHtml(zoneSummary || '—')}
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap">${badgeHtml(sale.label, sale.tone, sale.state === 'open')}</td>
+                    <td class="px-4 py-3 text-zinc-500 whitespace-nowrap tabular-nums">${escapeHtml(formatRelativeTime(ev.updated_at))}</td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap space-x-1">
+                      <a href="#/ops/seats?event_id=${ev.id}" class="inline-block px-2 py-1 rounded hover:bg-subtle text-zinc-300">Seats</a>
+                      ${editable && ev.status === 'DRAFT'
+                        ? `<a href="#/ops/imports?event_id=${ev.id}" class="inline-block px-2 py-1 rounded hover:bg-subtle text-indigo-300">Import</a>
+                           <button type="button" data-pub-id="${ev.id}" class="px-2 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium">Publish</button>`
+                        : ''}
+                      ${editable
+                        ? `<button type="button" data-edit-id="${ev.id}" class="px-2 py-1 rounded hover:bg-subtle text-zinc-300">Edit</button>
+                           <button type="button" data-del-id="${ev.id}" class="px-2 py-1 rounded hover:bg-rose-950/60 text-rose-400">Delete</button>`
+                        : ''}
+                    </td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>`;
 
-  function renderWizard() {
-    const steps = ['1. Basics', '2. Venue & Schedule', '3. Zones & Pricing', '4. Review'];
-    content.innerHTML = `
-      <div class="max-w-3xl mx-auto space-y-6">
-        <!-- Stepper Header -->
-        <div class="grid grid-cols-4 gap-2 text-xs">
-          ${steps
-            .map(
-              (s, i) => `<div class="p-2.5 rounded-xl border text-center font-medium ${
-                state.step === i + 1
-                  ? 'bg-sky-600/20 border-sky-500 text-sky-300'
-                  : state.step > i + 1
-                  ? 'bg-emerald-950/40 border-emerald-800 text-emerald-300'
-                  : 'bg-slate-900 border-slate-800 text-slate-500'
-              }">${s}</div>`
-            )
-            .join('')}
-        </div>
-
-        <div id="wiz-err" class="hidden p-3 rounded-xl bg-rose-950/70 border border-rose-800 text-rose-200 text-xs"></div>
-
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
-          ${
-            state.step === 1
-              ? `
-            <div class="space-y-4">
-              <div>
-                <label class="block text-xs font-medium text-slate-300 mb-1">Event Title *</label>
-                <input id="w-title" value="${escapeHtml(state.title)}" placeholder="e.g. 2026 Taipei Dome World Tour" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-slate-300 mb-1">Category *</label>
-                <input id="w-cat" list="cat-suggestions" value="${escapeHtml(state.category)}" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm" />
-                <datalist id="cat-suggestions"><option value="music"><option value="tech"><option value="festival"><option value="sports"></datalist>
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-slate-300 mb-1">Description</label>
-                <textarea id="w-desc" rows="3" placeholder="Tell attendees what to expect..." class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm">${escapeHtml(state.description)}</textarea>
-              </div>
-            </div>`
-              : state.step === 2
-              ? `
-            <div class="space-y-4">
-              <div>
-                <label class="block text-xs font-medium text-slate-300 mb-1">Venue *</label>
-                <input id="w-venue" value="${escapeHtml(state.venue)}" placeholder="e.g. Taipei Dome" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm" />
-              </div>
-              <div class="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <label class="block text-xs font-medium text-slate-300 mb-1">Sale Start (${escapeHtml(getLocalTimeZone())}) *</label>
-                  <input id="w-start" type="datetime-local" value="${escapeHtml(state.sale_start_at)}" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm" />
-                </div>
-                <div>
-                  <label class="block text-xs font-medium text-slate-300 mb-1">Sale End (${escapeHtml(getLocalTimeZone())}) *</label>
-                  <input id="w-end" type="datetime-local" value="${escapeHtml(state.sale_end_at)}" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3.5 py-2.5 text-sm" />
-                </div>
-              </div>
-            </div>`
-              : state.step === 3
-              ? `
-            <div class="space-y-4">
-              ${isEdit ? `<div class="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-400">🔒 Ticket zones are fixed after event creation and cannot be edited.</div>` : ''}
-              <div class="space-y-2" id="zones-editor">
-                ${state.zones
-                  .map(
-                    (z, idx) => `
-                  <div class="grid grid-cols-12 gap-2 items-center">
-                    <input data-zi="${idx}" data-zf="code" ${isEdit ? 'disabled' : ''} value="${escapeHtml(z.code)}" placeholder="Code (VIP)" class="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono disabled:opacity-50" />
-                    <input data-zi="${idx}" data-zf="name" ${isEdit ? 'disabled' : ''} value="${escapeHtml(z.name)}" placeholder="Zone Name" class="col-span-5 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs disabled:opacity-50" />
-                    <input data-zi="${idx}" data-zf="price" ${isEdit ? 'disabled' : ''} type="number" min="0" value="${Number(z.price)}" placeholder="Price" class="col-span-3 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono disabled:opacity-50" />
-                    ${!isEdit && state.zones.length > 1 ? `<button type="button" data-zdel="${idx}" class="col-span-1 text-rose-400 hover:text-rose-300 text-sm">&times;</button>` : '<span class="col-span-1"></span>'}
-                  </div>`
-                  )
-                  .join('')}
-              </div>
-              ${!isEdit ? `<button type="button" id="btn-add-zone" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-sky-300">＋ Add Pricing Zone</button>` : ''}
-            </div>`
-              : `
-            <div class="space-y-3 text-xs">
-              <div class="grid sm:grid-cols-2 gap-3 p-4 rounded-xl bg-slate-950 border border-slate-800">
-                <div><span class="text-slate-500">Title:</span> <b class="text-slate-100">${escapeHtml(state.title)}</b></div>
-                <div><span class="text-slate-500">Category:</span> ${escapeHtml(state.category)}</div>
-                <div><span class="text-slate-500">Venue:</span> ${escapeHtml(state.venue)}</div>
-                <div><span class="text-slate-500">Zones:</span> ${state.zones.map((z) => `${escapeHtml(z.code)} (${formatCurrency(z.price)})`).join(', ')}</div>
-                <div><span class="text-slate-500">Sale Start:</span> ${escapeHtml(state.sale_start_at.replace('T', ' '))}</div>
-                <div><span class="text-slate-500">Sale End:</span> ${escapeHtml(state.sale_end_at.replace('T', ' '))}</div>
-              </div>
-              ${isEdit ? `<div class="text-[11px] font-mono text-slate-400">Submitting with optimistic lock version = ${state.version}</div>` : ''}
-            </div>`
-          }
-
-          <div class="pt-4 border-t border-slate-800 flex items-center justify-between">
-            <button type="button" id="w-prev" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs ${state.step === 1 ? 'invisible' : ''}">&larr; Back</button>
-            <div class="flex gap-2">
-              <a href="#/manage/events" class="px-4 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400 hover:text-slate-200">Cancel</a>
-              ${
-                state.step < 4
-                  ? `<button type="button" id="w-next" class="px-5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white">Continue &rarr;</button>`
-                  : `<button type="button" id="w-save" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white">${isEdit ? 'Save Changes' : 'Create Draft Event'}</button>`
-              }
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const showErr = (msg) => {
-      const el = content.querySelector('#wiz-err');
-      el.textContent = msg;
-      el.classList.remove('hidden');
-    };
-
-    const syncInputs = () => {
-      if (state.step === 1) {
-        state.title = content.querySelector('#w-title').value.trim();
-        state.category = content.querySelector('#w-cat').value.trim();
-        state.description = content.querySelector('#w-desc').value.trim();
-      } else if (state.step === 2) {
-        state.venue = content.querySelector('#w-venue').value.trim();
-        state.sale_start_at = content.querySelector('#w-start').value;
-        state.sale_end_at = content.querySelector('#w-end').value;
-      } else if (state.step === 3 && !isEdit) {
-        content.querySelectorAll('[data-zi]').forEach((inp) => {
-          const i = Number(inp.dataset.zi);
-          const f = inp.dataset.zf;
-          state.zones[i][f] = f === 'price' ? Math.max(0, parseInt(inp.value || '0', 10)) : inp.value.trim();
-        });
-      }
-    };
-
-    content.querySelector('#btn-add-zone')?.addEventListener('click', () => {
-      syncInputs();
-      state.zones.push({ code: `Z${state.zones.length + 1}`, name: 'General', price: 1500 });
-      renderWizard();
-    });
-    content.querySelectorAll('[data-zdel]').forEach((b) => {
+    wrap.querySelectorAll('button[data-edit-id]').forEach((b) => {
       b.onclick = () => {
-        syncInputs();
-        state.zones.splice(Number(b.dataset.zdel), 1);
-        renderWizard();
+        const ev = items.find((x) => x.id === Number(b.dataset.editId));
+        if (ev) openEventEditorDrawer(ev);
       };
     });
+    wrap.querySelectorAll('button[data-pub-id]').forEach((b) => {
+      b.onclick = () => {
+        const ev = items.find((x) => x.id === Number(b.dataset.pubId));
+        if (ev) openPublishDialog(ev);
+      };
+    });
+    wrap.querySelectorAll('button[data-del-id]').forEach((b) => {
+      b.onclick = () => {
+        const ev = items.find((x) => x.id === Number(b.dataset.delId));
+        if (ev) openDeleteDialog(ev);
+      };
+    });
+  }
 
-    content.querySelector('#w-prev')?.addEventListener('click', () => {
-      syncInputs();
-      state.step = Math.max(1, state.step - 1);
-      renderWizard();
+  /** Pre-flight Publish Confirmation Dialog (notes one-way irreversible state transition). */
+  async function openPublishDialog(ev) {
+    const probe = await probeEventAvailability(ev.id);
+    const modal = openModal({
+      title: 'Publish Event',
+      subtitle: ev.title,
+      bodyHtml: `
+        <div class="space-y-3">
+          <div class="p-3 rounded-md bg-canvas border border-hairline space-y-2 tabular-nums">
+            <div class="flex justify-between"><span>Pricing zones (${ev.zones.length})</span><span class="text-emerald-400 font-medium">Configured</span></div>
+            <div class="flex justify-between"><span>Imported seats</span><span class="${probe.hasSeats ? 'text-emerald-400' : 'text-amber-400'} font-medium">${probe.hasSeats ? 'Seats ready' : '0 seats imported'}</span></div>
+            <div class="flex justify-between"><span>Sale opens</span><span class="font-mono text-zinc-200">${escapeHtml(formatDateTime(ev.sale_start_at))}</span></div>
+          </div>
+          <p class="text-amber-300/90 leading-relaxed">
+            Publishing is permanent (there is no unpublish endpoint once live) and locks further bulk seat imports for this event.
+          </p>
+        </div>`,
+      footerHtml: `
+        <button type="button" id="pub-cancel" class="px-3 py-1.5 rounded-md bg-subtle text-xs text-zinc-300">Cancel</button>
+        <button type="button" id="pub-confirm" class="px-3.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white">Publish Event</button>`,
+    });
+    modal.querySelector('#pub-cancel').onclick = closeModal;
+    modal.querySelector('#pub-confirm').onclick = async (e) => {
+      await withButtonLoading(e.currentTarget, 'Publishing...', async () => {
+        const res = await apiRequest(`/api/v1/events/${ev.id}/publish`, { method: 'POST' });
+        closeModal();
+        if (!res.ok) {
+          showToast('Publish failed', res.errorMessage, 'err', res.reqId);
+          return;
+        }
+        showToast('Event published', `${ev.title} is now live.`, 'ok', res.reqId);
+        await fetchManagedEvents(true);
+      });
+    };
+  }
+
+  /** Destructive Delete Confirmation Dialog. */
+  function openDeleteDialog(ev) {
+    const modal = openModal({
+      title: 'Delete Event',
+      subtitle: `#${ev.id} ${ev.title}`,
+      bodyHtml: `
+        <div class="space-y-2.5">
+          <p class="leading-relaxed">Permanently delete <strong>${escapeHtml(ev.title)}</strong> and all unbooked seats? Events with existing orders are protected and cannot be deleted.</p>
+        </div>`,
+      footerHtml: `
+        <button type="button" id="del-cancel" class="px-3 py-1.5 rounded-md bg-subtle text-xs text-zinc-300">Cancel</button>
+        <button type="button" id="del-confirm" class="px-3.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white">Delete Permanently</button>`,
+    });
+    modal.querySelector('#del-cancel').onclick = closeModal;
+    modal.querySelector('#del-confirm').onclick = async (e) => {
+      await withButtonLoading(e.currentTarget, 'Deleting...', async () => {
+        const res = await apiRequest(`/api/v1/events/${ev.id}`, { method: 'DELETE' });
+        closeModal();
+        if (!res.ok) {
+          showToast('Cannot delete event', res.errorMessage, 'err', res.reqId);
+          return;
+        }
+        showToast('Event deleted', ev.title, 'ok', res.reqId);
+        await fetchManagedEvents(true);
+      });
+    };
+  }
+
+  /** Slide-Over Drawer for Creating or Editing an Event (plus 409 Optimistic-Lock Conflict Modal). */
+  function openEventEditorDrawer(existingEv = null) {
+    const isEdit = Boolean(existingEv);
+    const now = Date.now();
+    let zonesDraft = isEdit
+      ? existingEv.zones.map((z) => ({ code: z.code, name: z.name, price: z.price }))
+      : [
+          { code: 'VIP', name: 'VIP Front Arena', price: 3800 },
+          { code: 'A', name: 'Reserved Floor A', price: 2400 },
+        ];
+
+    const drawer = openDrawer({
+      title: isEdit ? `Edit Event #${existingEv.id}` : 'Create Event',
+      subtitle: isEdit
+        ? `Optimistic lock version v${existingEv.version} · Zones are fixed after creation`
+        : 'New events start as Draft so you can import seats before publishing.',
+      widthClass: 'max-w-xl',
+      bodyHtml: `
+        <form id="ev-drawer-form" class="space-y-4" novalidate>
+          <div id="ev-form-err" class="hidden p-2.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-rose-300"></div>
+
+          <div class="space-y-1">
+            <label class="block font-medium text-zinc-300">Event Title</label>
+            <input id="f-title" type="text" required maxlength="255" value="${escapeHtml(existingEv?.title || '')}" placeholder="e.g. 2026 Taipei Arena Symphony"
+              class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100" />
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label class="block font-medium text-zinc-300">Category</label>
+              <input id="f-category" type="text" required maxlength="64" value="${escapeHtml(existingEv?.category || 'music')}" placeholder="music / tech / festival"
+                class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100" />
+            </div>
+            <div class="space-y-1">
+              <label class="block font-medium text-zinc-300">Venue</label>
+              <input id="f-venue" type="text" required maxlength="255" value="${escapeHtml(existingEv?.venue || '')}" placeholder="Taipei Dome"
+                class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100" />
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <label class="block font-medium text-zinc-300">Description</label>
+            <textarea id="f-desc" rows="3" placeholder="Event details, schedule notes, and entry information..."
+              class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100">${escapeHtml(existingEv?.description || '')}</textarea>
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <label class="block font-medium text-zinc-300">Sale Opens (Local Time)</label>
+              <input id="f-start" type="datetime-local" required
+                value="${toDateTimeLocalValue(existingEv?.sale_start_at || new Date(now - 60000).toISOString())}"
+                class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100" />
+            </div>
+            <div class="space-y-1">
+              <label class="block font-medium text-zinc-300">Sale Closes (Local Time)</label>
+              <input id="f-end" type="datetime-local" required
+                value="${toDateTimeLocalValue(existingEv?.sale_end_at || new Date(now + 7 * 86400000).toISOString())}"
+                class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-xs text-zinc-100" />
+            </div>
+          </div>
+
+          <!-- Pricing Zones -->
+          <div class="space-y-2 pt-2 border-t border-hairline">
+            <div class="flex items-center justify-between">
+              <label class="font-medium text-zinc-300">Pricing Zones</label>
+              ${!isEdit ? `<button type="button" id="btn-add-zone" class="text-indigo-400 hover:text-indigo-300 font-medium">+ Add Zone</button>` : `<span class="text-[11px] text-zinc-500">Locked after creation</span>`}
+            </div>
+            <div id="zones-editor" class="space-y-2"></div>
+          </div>
+        </form>`,
+      footerHtml: `
+        <button type="button" id="ev-cancel-btn" class="px-3 py-1.5 rounded-md bg-subtle text-xs text-zinc-300">Cancel</button>
+        <button type="button" id="ev-save-btn" class="px-4 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">
+          ${isEdit ? 'Save Changes' : 'Create Draft Event'}
+        </button>`,
     });
 
-    content.querySelector('#w-next')?.addEventListener('click', () => {
-      syncInputs();
-      if (state.step === 1 && (!state.title || !state.category)) {
-        return showErr('Title and category are required.');
+    function renderZonesRows() {
+      const box = drawer.querySelector('#zones-editor');
+      box.innerHTML = zonesDraft
+        .map(
+          (z, idx) => `
+          <div class="grid grid-cols-12 gap-2 items-center">
+            <input data-z-code="${idx}" ${isEdit ? 'disabled' : ''} placeholder="Code (VIP)" value="${escapeHtml(z.code)}"
+              class="col-span-3 bg-canvas border border-hairline rounded-md px-2.5 py-1.5 font-mono text-xs text-zinc-100 disabled:opacity-50" />
+            <input data-z-name="${idx}" ${isEdit ? 'disabled' : ''} placeholder="Section Name" value="${escapeHtml(z.name)}"
+              class="col-span-5 bg-canvas border border-hairline rounded-md px-2.5 py-1.5 text-xs text-zinc-100 disabled:opacity-50" />
+            <input data-z-price="${idx}" ${isEdit ? 'disabled' : ''} type="number" min="0" placeholder="Price" value="${Number(z.price)}"
+              class="col-span-3 bg-canvas border border-hairline rounded-md px-2.5 py-1.5 font-mono text-xs text-zinc-100 disabled:opacity-50 tabular-nums" />
+            <div class="col-span-1 text-right">
+              ${!isEdit && zonesDraft.length > 1 ? `<button type="button" data-z-del="${idx}" class="text-zinc-500 hover:text-rose-400">&times;</button>` : ''}
+            </div>
+          </div>`
+        )
+        .join('');
+
+      if (!isEdit) {
+        box.querySelectorAll('[data-z-code]').forEach((inp) => {
+          inp.oninput = () => { zonesDraft[Number(inp.dataset.zCode)].code = inp.value.trim().toUpperCase(); };
+        });
+        box.querySelectorAll('[data-z-name]').forEach((inp) => {
+          inp.oninput = () => { zonesDraft[Number(inp.dataset.zName)].name = inp.value; };
+        });
+        box.querySelectorAll('[data-z-price]').forEach((inp) => {
+          inp.oninput = () => { zonesDraft[Number(inp.dataset.zPrice)].price = Number(inp.value || 0); };
+        });
+        box.querySelectorAll('[data-z-del]').forEach((btn) => {
+          btn.onclick = () => {
+            zonesDraft.splice(Number(btn.dataset.zDel), 1);
+            renderZonesRows();
+          };
+        });
       }
-      if (state.step === 2) {
-        if (!state.venue) return showErr('Venue is required.');
-        if (new Date(state.sale_end_at) <= new Date(state.sale_start_at)) {
-          return showErr('Sale end time must be after sale start time.');
+    }
+    renderZonesRows();
+
+    drawer.querySelector('#btn-add-zone')?.addEventListener('click', () => {
+      zonesDraft.push({ code: '', name: '', price: 1200 });
+      renderZonesRows();
+    });
+    drawer.querySelector('#ev-cancel-btn').onclick = closeDrawer;
+
+    drawer.querySelector('#ev-save-btn').onclick = async (e) => {
+      const errEl = drawer.querySelector('#ev-form-err');
+      errEl.classList.add('hidden');
+      const showErr = (m) => {
+        errEl.textContent = m;
+        errEl.classList.remove('hidden');
+      };
+
+      const title = drawer.querySelector('#f-title').value.trim();
+      const category = drawer.querySelector('#f-category').value.trim();
+      const venue = drawer.querySelector('#f-venue').value.trim();
+      const description = drawer.querySelector('#f-desc').value.trim();
+      const startVal = drawer.querySelector('#f-start').value;
+      const endVal = drawer.querySelector('#f-end').value;
+
+      if (!title || !category || !venue) return showErr('Title, category, and venue are required.');
+      const saleStart = new Date(startVal);
+      const saleEnd = new Date(endVal);
+      if (Number.isNaN(saleStart.getTime()) || Number.isNaN(saleEnd.getTime()) || saleEnd <= saleStart) {
+        return showErr('Sale close time must be after sale open time.');
+      }
+
+      if (!isEdit) {
+        if (!zonesDraft.length || zonesDraft.some((z) => !z.code || !z.name || z.price < 0)) {
+          return showErr('Every zone must have a code, name, and non-negative price.');
         }
-      }
-      if (state.step === 3 && !isEdit) {
-        const codes = state.zones.map((z) => z.code);
-        if (codes.some((c) => !c)) return showErr('Every zone must have a code.');
+        const codes = zonesDraft.map((z) => z.code);
         if (new Set(codes).size !== codes.length) return showErr('Zone codes must be unique.');
       }
-      state.step += 1;
-      renderWizard();
-    });
 
-    content.querySelector('#w-save')?.addEventListener('click', async (e) => {
-      await withButtonLoading(e.target, isEdit ? 'Saving...' : 'Creating...', async () => {
-        const startIso = new Date(state.sale_start_at).toISOString();
-        const endIso = new Date(state.sale_end_at).toISOString();
-        if (isEdit) {
-          const res = await apiRequest(`/api/v1/events/${original.id}`, {
-            method: 'PUT',
-            json: {
-              version: state.version,
-              title: state.title,
-              category: state.category,
-              description: state.description,
-              venue: state.venue,
-              sale_start_at: startIso,
-              sale_end_at: endIso,
-            },
-          });
-          if (res.status === 409) {
-            await openConflictDiffModal(original.id);
-            return;
-          }
-          if (!res.ok) return showErr(res.errorMessage);
-          showToast('Event Updated', `Saved as version v${res.data.version}.`, 'ok', res.reqId);
-          location.hash = '#/manage/events';
-        } else {
+      await withButtonLoading(e.currentTarget, 'Saving...', async () => {
+        if (!isEdit) {
           const res = await apiRequest('/api/v1/events', {
             method: 'POST',
             json: {
-              title: state.title,
-              category: state.category,
-              description: state.description,
-              venue: state.venue,
-              sale_start_at: startIso,
-              sale_end_at: endIso,
-              zones: state.zones,
+              title,
+              description,
+              category,
+              venue,
+              sale_start_at: saleStart.toISOString(),
+              sale_end_at: saleEnd.toISOString(),
+              zones: zonesDraft,
             },
           });
           if (!res.ok) return showErr(res.errorMessage);
-          showToast('Draft Event Created', 'Now import seats before publishing.', 'ok', res.reqId);
-          location.hash = `#/manage/events/${res.data.id}/import`;
+          closeDrawer();
+          showToast('Draft event created', `#${res.data.id} ${res.data.title}`, 'ok', res.reqId);
+          await fetchManagedEvents(true);
+        } else {
+          const patchPayload = {
+            version: existingEv.version,
+            title,
+            description,
+            category,
+            venue,
+            sale_start_at: saleStart.toISOString(),
+            sale_end_at: saleEnd.toISOString(),
+          };
+          const res = await apiRequest(`/api/v1/events/${existingEv.id}`, {
+            method: 'PATCH',
+            json: patchPayload,
+          });
+          if (res.status === 409 && res.errorCode === 'VERSION_CONFLICT') {
+            await openVersionConflictModal(existingEv.id, patchPayload);
+            return;
+          }
+          if (!res.ok) return showErr(res.errorMessage);
+          closeDrawer();
+          showToast('Event updated', `Saved v${res.data.version}`, 'ok', res.reqId);
+          await fetchManagedEvents(true);
         }
       });
-    });
+    };
   }
 
-  /** Optimistic locking 409 diff modal showing Your Changes vs. Latest Server State. */
-  async function openConflictDiffModal(id) {
-    const latestRes = await apiRequest(`/api/v1/events/${id}`);
+  /** Optimistic Locking 409 VERSION_CONFLICT Side-by-Side Diff & Resolution Modal. */
+  async function openVersionConflictModal(eventId, attemptedPatch) {
+    const latestRes = await apiRequest(`/api/v1/events/${eventId}`);
     if (!latestRes.ok) return;
     const latest = latestRes.data;
+
     const modal = openModal({
-      title: '409 Version Conflict Detected',
-      subtitle: `Someone else saved version v${latest.version} while you were editing v${state.version}.`,
-      maxWidth: 'max-w-xl',
+      title: 'Concurrent Edit Conflict (409)',
+      subtitle: `Server is now at v${latest.version} (your draft was based on v${attemptedPatch.version}).`,
+      maxWidth: 'max-w-lg',
       bodyHtml: `
-        <div class="grid sm:grid-cols-2 gap-3 text-xs">
-          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <div class="font-semibold text-amber-300">Your Unsaved Changes (v${state.version})</div>
-            <div>Title: ${escapeHtml(state.title)}</div>
-            <div>Venue: ${escapeHtml(state.venue)}</div>
-            <div>Category: ${escapeHtml(state.category)}</div>
+        <div class="space-y-3">
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="p-3 rounded-md bg-canvas border border-hairline space-y-1">
+              <div class="font-semibold text-zinc-300">Current Server (v${latest.version})</div>
+              <div class="text-zinc-400">Title: <span class="text-zinc-100">${escapeHtml(latest.title)}</span></div>
+              <div class="text-zinc-400">Venue: <span class="text-zinc-100">${escapeHtml(latest.venue)}</span></div>
+            </div>
+            <div class="p-3 rounded-md bg-canvas border border-indigo-500/30 space-y-1">
+              <div class="font-semibold text-indigo-300">Your Unsaved Changes</div>
+              <div class="text-zinc-400">Title: <span class="text-zinc-100">${escapeHtml(attemptedPatch.title)}</span></div>
+              <div class="text-zinc-400">Venue: <span class="text-zinc-100">${escapeHtml(attemptedPatch.venue)}</span></div>
+            </div>
           </div>
-          <div class="p-3 rounded-xl bg-slate-950 border border-sky-800 space-y-1">
-            <div class="font-semibold text-sky-300">Latest Server State (v${latest.version})</div>
-            <div>Title: ${escapeHtml(latest.title)}</div>
-            <div>Venue: ${escapeHtml(latest.venue)}</div>
-            <div>Category: ${escapeHtml(latest.category)}</div>
-          </div>
+          <p class="text-zinc-400">Choose whether to discard your draft and reload v${latest.version}, or apply your edits on top of v${latest.version}.</p>
         </div>`,
       footerHtml: `
-        <button type="button" id="cf-reload" class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs">Reload Latest</button>
-        <button type="button" id="cf-reapply" class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-slate-950">Re-apply My Changes onto v${latest.version}</button>
-      `,
+        <button type="button" id="conf-reload" class="px-3 py-1.5 rounded-md bg-subtle text-xs text-zinc-200">Discard &amp; Reload Server</button>
+        <button type="button" id="conf-overwrite" class="px-3.5 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">Apply on v${latest.version}</button>`,
     });
-    modal.querySelector('#cf-reload').onclick = () => {
-      state.version = latest.version;
-      state.title = latest.title;
-      state.venue = latest.venue;
-      state.category = latest.category;
-      state.description = latest.description;
+
+    modal.querySelector('#conf-reload').onclick = async () => {
       closeModal();
-      renderWizard();
-      showToast('Reloaded Latest Version', `Form synced to v${latest.version}.`, 'info');
+      closeDrawer();
+      await fetchManagedEvents(true);
+      openEventEditorDrawer(latest);
     };
-    modal.querySelector('#cf-reapply').onclick = () => {
-      state.version = latest.version;
-      closeModal();
-      renderWizard();
-      showToast('Version Updated', `Click Save Changes to apply onto v${latest.version}.`, 'warn');
+    modal.querySelector('#conf-overwrite').onclick = async (e) => {
+      await withButtonLoading(e.currentTarget, 'Applying...', async () => {
+        const retry = await apiRequest(`/api/v1/events/${eventId}`, {
+          method: 'PATCH',
+          json: { ...attemptedPatch, version: latest.version },
+        });
+        closeModal();
+        if (!retry.ok) {
+          showToast('Save failed', retry.errorMessage, 'err', retry.reqId);
+          return;
+        }
+        closeDrawer();
+        showToast('Conflict resolved', `Saved v${retry.data.version}`, 'ok', retry.reqId);
+        await fetchManagedEvents(true);
+      });
     };
   }
 
-  renderWizard();
-  return () => {};
+  // Wire toolbar events
+  let qTimer = null;
+  content.querySelector('#m-search').addEventListener('input', (e) => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => {
+      q = e.target.value.trim();
+      fetchManagedEvents(true);
+    }, 260);
+  });
+  content.querySelector('#m-status').onchange = (e) => {
+    statusFilter = e.target.value;
+    fetchManagedEvents(true);
+  };
+  content.querySelector('#m-sort').onchange = (e) => {
+    const [sb, so] = e.target.value.split(':');
+    sortBy = sb;
+    sortOrder = so;
+    fetchManagedEvents(true);
+  };
+  content.querySelector('#m-refresh').onclick = () => fetchManagedEvents(true);
+  content.querySelector('#btn-new-event').onclick = () => openEventEditorDrawer(null);
+  moreBtn.onclick = () => fetchManagedEvents(false);
+
+  await fetchManagedEvents(true);
+
+  // Support deep links: #/ops/events?new=1 or #/ops/events?edit=:id
+  if (!destroyed) {
+    if (queryParams.get('new') === '1') {
+      openEventEditorDrawer(null);
+    } else if (queryParams.get('edit')) {
+      const targetId = Number(queryParams.get('edit'));
+      const found = items.find((x) => x.id === targetId);
+      if (found) openEventEditorDrawer(found);
+      else {
+        const single = await apiRequest(`/api/v1/events/${targetId}`);
+        if (single.ok && canManageEvent(single.data, user)) openEventEditorDrawer(single.data);
+      }
+    }
+  }
+
+  return () => {
+    destroyed = true;
+    clearTimeout(qTimer);
+  };
+}
+
+/** Backwards-compatible wrapper for legacy #/manage/events/new and #/manage/events/:id/edit links. */
+export async function renderEventWizard(eventId = null) {
+  const params = new URLSearchParams(eventId ? { edit: String(eventId) } : { new: '1' });
+  return renderManageEvents(params);
 }

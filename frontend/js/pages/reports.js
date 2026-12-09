@@ -1,9 +1,14 @@
-/** Sales Reports & Analytics page (#/reports): streaming .xlsx fetch + SheetJS preview + Chart.js. */
+/**
+ * Operations Sales Reports & Streaming Excel Export (#/ops/reports).
+ * Streams .xlsx with byte progress, parses Summary & Zone Summary via SheetJS,
+ * renders Stripe-style KPI strip + Chart.js breakdown, and guards browser memory (>50k rows).
+ */
 
-import { apiRequest, getToken, friendlyErrorMessage } from '../api.js';
-import { getUser, canReportEvent } from '../auth.js';
-import { renderAppShell, showToast, badgeHtml } from '../ui.js';
-import { escapeHtml, formatCurrency, downloadBlob } from '../utils.js';
+import { apiRequest, friendlyErrorMessage, getToken } from '../api.js';
+import { canReportEvent, getUser } from '../auth.js';
+import { iconSvg } from '../icons.js';
+import { badgeHtml, emptyStateHtml, renderOpsShell, showToast } from '../ui.js';
+import { downloadBlob, escapeHtml, formatCurrency, getLocalTimeZone } from '../utils.js';
 
 const TIMEZONES = [
   'Asia/Taipei',
@@ -15,7 +20,6 @@ const TIMEZONES = [
   'Europe/London',
 ];
 
-/** Render the Sales Reports & Excel Export page. */
 export async function renderReportsPage(queryParams = new URLSearchParams()) {
   const user = getUser();
   let destroyed = false;
@@ -23,52 +27,59 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
   let cachedBlob = null;
   let cachedFilename = '';
 
-  const content = renderAppShell({
-    activeRoute: '#/reports',
-    title: 'Sales Reports & Exports',
-    description: 'Generate streaming Excel (.xlsx) sales reports with timezone-aware timestamps and numeric currency cells.',
+  const preferredTz = getLocalTimeZone();
+  const tzList = TIMEZONES.includes(preferredTz) ? TIMEZONES : [preferredTz, ...TIMEZONES];
+
+  const content = renderOpsShell({
+    activeRoute: '#/ops/reports',
+    title: 'Sales Reports & Excel Exports',
+    description: 'Generate constant-memory multi-sheet Excel workbooks (Summary, Zone Summary, Order Details) with timezone-explicit headers.',
+    breadcrumbs: [{ label: 'Operations', href: '#/ops/overview' }, { label: 'Reports' }],
   });
 
   content.innerHTML = `
     <div class="space-y-5">
-      <!-- Controls Bar -->
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-end gap-3">
+      <!-- Report Controls -->
+      <div class="bg-surface border border-hairline rounded-lg p-4 flex flex-wrap items-end gap-3">
         <div class="flex-1 min-w-[220px] space-y-1">
-          <label for="rep-event" class="text-xs text-slate-400">Event</label>
-          <select id="rep-event" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100">
+          <label for="rep-event" class="text-[11px] font-medium text-zinc-400">Event</label>
+          <select id="rep-event" class="w-full bg-canvas border border-hairline rounded-md px-3 py-1.5 text-xs text-zinc-100">
             <option value="">Loading events...</option>
           </select>
         </div>
         <div class="w-48 space-y-1">
-          <label for="rep-tz" class="text-xs text-slate-400">Report Timezone</label>
-          <select id="rep-tz" class="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100">
-            ${TIMEZONES.map((tz) => `<option value="${tz}" ${tz === 'Asia/Taipei' ? 'selected' : ''}>${tz}</option>`).join('')}
+          <label for="rep-tz" class="text-[11px] font-medium text-zinc-400">Timezone</label>
+          <select id="rep-tz" class="w-full bg-canvas border border-hairline rounded-md px-3 py-1.5 text-xs text-zinc-100">
+            ${tzList.map((tz) => `<option value="${escapeHtml(tz)}" ${tz === preferredTz ? 'selected' : ''}>${escapeHtml(tz)}</option>`).join('')}
           </select>
         </div>
-        <button type="button" id="btn-load-report" class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white">
-          Generate &amp; Preview
+        <button type="button" id="btn-load-report" class="px-3.5 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">
+          Generate Report
         </button>
-        <button type="button" id="btn-download-xlsx" disabled class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-medium text-white">
-          Download .xlsx
+        <button type="button" id="btn-download-xlsx" disabled class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-subtle hover:bg-zinc-800 border border-stroke disabled:opacity-35 text-xs font-medium text-zinc-100">
+          ${iconSvg('download', 'w-3.5 h-3.5 text-emerald-400')}
+          <span>Download .xlsx</span>
         </button>
       </div>
 
-      <!-- Streaming Download Progress -->
-      <div id="rep-progress" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+      <!-- Streaming Progress Indicator -->
+      <div id="rep-progress" class="hidden bg-surface border border-hairline rounded-lg p-4 space-y-2 tabular-nums">
         <div class="flex justify-between text-xs">
-          <span id="rep-prog-label" class="text-sky-300 font-medium">Generating report on server...</span>
-          <span id="rep-prog-bytes" class="font-mono text-slate-400">0 KB</span>
+          <span id="rep-prog-label" class="text-indigo-300 font-medium">Streaming report from API...</span>
+          <span id="rep-prog-bytes" class="font-mono text-zinc-400">0 KB</span>
         </div>
-        <div class="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-          <div id="rep-prog-bar" class="h-full bg-sky-500 transition-all duration-150 w-1/3 animate-pulse"></div>
+        <div class="h-1.5 rounded-full bg-canvas border border-hairline overflow-hidden">
+          <div id="rep-prog-bar" class="h-full bg-indigo-500 transition-all duration-150 w-1/3 animate-pulse"></div>
         </div>
       </div>
 
-      <!-- Report Preview Area -->
-      <div id="rep-preview" class="space-y-5">
-        <div class="p-10 text-center bg-slate-900 border border-slate-800 rounded-2xl text-xs text-slate-400">
-          Select an event and click <strong>Generate &amp; Preview</strong> to inspect summary metrics, zone breakdown charts, and download the Excel workbook.
-        </div>
+      <!-- Report Output -->
+      <div id="rep-preview">
+        ${emptyStateHtml({
+          icon: 'reports',
+          title: 'Select an event to generate a sales report',
+          description: 'Preview summary KPIs, zone revenue share, and order line items, or export the full Excel workbook.',
+        })}
       </div>
     </div>
   `;
@@ -78,20 +89,19 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
     charts = [];
   }
 
-  // Load authorized events
   const evRes = await apiRequest('/api/v1/events?limit=100');
   if (destroyed) return () => {};
-  const allEvents = (evRes.data?.items || []).filter((ev) => canReportEvent(ev, user));
+  const reportableEvents = (evRes.data?.items || []).filter((ev) => canReportEvent(ev, user));
   const selEl = content.querySelector('#rep-event');
 
-  if (!allEvents.length) {
+  if (!reportableEvents.length) {
     selEl.innerHTML = `<option value="">No reportable events available</option>`;
     content.querySelector('#btn-load-report').disabled = true;
     return () => {};
   }
 
-  const preselectId = queryParams.get('event_id') || String(allEvents[0].id);
-  selEl.innerHTML = allEvents
+  const preselectId = queryParams.get('event_id') || String(reportableEvents[0].id);
+  selEl.innerHTML = reportableEvents
     .map((ev) => `<option value="${ev.id}" ${String(ev.id) === preselectId ? 'selected' : ''}>#${ev.id} ${escapeHtml(ev.title)} (${ev.status})</option>`)
     .join('');
 
@@ -111,8 +121,8 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
     cachedBlob = null;
     dlBtn.disabled = true;
     progBox.classList.remove('hidden');
-    progLabel.textContent = `Generating .xlsx report (${tz})...`;
-    progBytes.textContent = 'Streaming...';
+    progLabel.textContent = `Generating streaming .xlsx (${tz})...`;
+    progBytes.textContent = 'Connecting...';
     progBar.style.width = '30%';
     progBar.classList.add('animate-pulse');
 
@@ -124,19 +134,14 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
 
       if (!resp.ok) {
         let errData = null;
-        try {
-          errData = await resp.json();
-        } catch {
-          // Non-JSON error
-        }
+        try { errData = await resp.json(); } catch { /* ignore */ }
         progBox.classList.add('hidden');
         const msg = friendlyErrorMessage(resp.status, errData);
-        showToast('Report failed', msg, 'err', reqId);
-        preview.innerHTML = `<div class="p-6 bg-rose-950/40 border border-rose-800 rounded-xl text-xs text-rose-200">${escapeHtml(msg)}</div>`;
+        showToast('Export failed', msg, 'err', reqId);
+        preview.innerHTML = `<div class="p-4 rounded-lg border border-rose-900/70 bg-rose-950/20 text-xs text-rose-300">${escapeHtml(msg)}</div>`;
         return;
       }
 
-      // Stream body chunks so large workbooks report live progress
       const reader = resp.body.getReader();
       const totalLen = Number(resp.headers.get('Content-Length') || 0);
       const chunks = [];
@@ -156,33 +161,30 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
 
       if (destroyed) return;
       cachedBlob = new Blob(chunks, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      cachedFilename = `event_${eventId}_report_${tz.replace('/', '_')}.xlsx`;
+      cachedFilename = `event_${eventId}_report_${tz.replace(/\//g, '_')}.xlsx`;
       dlBtn.disabled = false;
       progBox.classList.add('hidden');
 
-      showToast('Report ready', `Downloaded ${(received / 1024).toFixed(1)} KB Excel workbook.`, 'ok', reqId);
+      showToast('Report ready', `${(received / 1024).toFixed(1)} KB workbook generated.`, 'ok', reqId);
 
-      // Parse sheets client-side via SheetJS (skip Order Details when workbook is very large)
       if (typeof window.XLSX === 'undefined') {
-        preview.innerHTML = `<div class="p-6 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-300">Workbook ready (${(received / 1024).toFixed(1)} KB). Click <strong>Download .xlsx</strong> to open in Excel.</div>`;
+        preview.innerHTML = `<div class="p-6 bg-surface border border-hairline rounded-lg text-xs text-zinc-300">Workbook downloaded (${(received / 1024).toFixed(1)} KB). Click <strong>Download .xlsx</strong> to open in Excel.</div>`;
         return;
       }
 
       const buf = await cachedBlob.arrayBuffer();
-      // Read Summary and Zone Summary first to inspect order count before parsing Order Details
       const wbSummary = window.XLSX.read(buf, { type: 'array', sheets: ['Summary', 'Zone Summary'] });
       const summaryRows = wbSummary.Sheets.Summary ? window.XLSX.utils.sheet_to_json(wbSummary.Sheets.Summary, { header: 1 }) : [];
       const zoneRows = wbSummary.Sheets['Zone Summary'] ? window.XLSX.utils.sheet_to_json(wbSummary.Sheets['Zone Summary']) : [];
 
       const summaryMap = new Map();
-      for (const row of summaryRows) {
-        if (row.length >= 2 && row[0]) summaryMap.set(String(row[0]).trim(), row[1]);
+      for (const r of summaryRows) {
+        if (r.length >= 2 && r[0]) summaryMap.set(String(r[0]).trim(), r[1]);
       }
-
       const totalOrders = Number(summaryMap.get('Total Orders') || summaryMap.get('Paid Orders') || 0);
       const skipDetails = totalOrders > 50000 || received > 15 * 1024 * 1024;
-      let orderPreviewRows = [];
       let orderHeaders = [];
+      let orderPreviewRows = [];
 
       if (!skipDetails) {
         const wbDetails = window.XLSX.read(buf, { type: 'array', sheets: ['Order Details'], sheetRows: 51 });
@@ -195,102 +197,99 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
         }
       }
 
-      renderPreview(summaryRows, zoneRows, orderHeaders, orderPreviewRows, skipDetails, tz);
+      renderWorkbookPreview(summaryRows, zoneRows, orderHeaders, orderPreviewRows, skipDetails, tz);
     } catch (err) {
       progBox.classList.add('hidden');
       showToast('Report error', String(err.message || err), 'err');
     }
   }
 
-  function renderPreview(summaryRows, zoneRows, orderHeaders, orderPreviewRows, skipDetails, tz) {
+  function renderWorkbookPreview(summaryRows, zoneRows, orderHeaders, orderPreviewRows, skipDetails, tz) {
     const preview = content.querySelector('#rep-preview');
-    const kpiItems = summaryRows.filter((r) => r.length >= 2 && r[0] && r[0] !== 'Metric');
+    const kpis = summaryRows.filter((r) => r.length >= 2 && r[0] && r[0] !== 'Metric' && r[0] !== 'Field');
 
     preview.innerHTML = `
-      <!-- Header Banner -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-xs text-slate-400">All timestamps rendered in ${badgeHtml(tz, 'blue')}</div>
-        <div class="text-[11px] text-slate-500">Workbook: <span class="font-mono text-slate-300">${escapeHtml(cachedFilename)}</span></div>
-      </div>
-
-      <!-- Summary KPI Grid -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-        ${kpiItems
-          .map(([k, v]) => {
-            const isMoney = /revenue|fee|subtotal|amount/i.test(String(k));
-            const formatted = isMoney && typeof v === 'number' ? formatCurrency(v) : String(v ?? '—');
-            return `
-              <div class="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-                <div class="text-[10px] uppercase tracking-wider text-slate-400">${escapeHtml(k)}</div>
-                <div class="text-base font-mono font-bold text-slate-100 mt-1 truncate" title="${escapeHtml(formatted)}">${escapeHtml(formatted)}</div>
-              </div>`;
-          })
-          .join('')}
-      </div>
-
-      <!-- Zone Charts -->
-      ${zoneRows.length ? `
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
-            <div class="text-xs font-semibold text-slate-200">Seats by Zone (Sold vs Available)</div>
-            <div class="h-52"><canvas id="chart-zone-cap"></canvas></div>
-          </div>
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2">
-            <div class="text-xs font-semibold text-slate-200">Revenue Share by Zone</div>
-            <div class="h-52"><canvas id="chart-zone-rev"></canvas></div>
-          </div>
+      <div class="space-y-5 tabular-nums">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="text-zinc-400">Timestamps formatted in ${badgeHtml(tz, 'blue')}</div>
+          <div class="font-mono text-[11px] text-zinc-500">${escapeHtml(cachedFilename)}</div>
         </div>
 
-        <!-- Zone Summary Table -->
-        <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-          <div class="px-4 py-3 border-b border-slate-800 text-xs font-semibold text-slate-200">Zone Summary</div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead class="bg-slate-950/70 border-b border-slate-800 text-[11px] text-slate-400">
-                <tr>${Object.keys(zoneRows[0]).map((h) => `<th class="px-4 py-2.5">${escapeHtml(h)}</th>`).join('')}</tr>
-              </thead>
-              <tbody class="divide-y divide-slate-800">
-                ${zoneRows
-                  .map(
-                    (r) => `<tr>${Object.entries(r)
-                      .map(([k, v]) => {
-                        const isMoney = /price|revenue|fee|amount/i.test(k) && typeof v === 'number';
-                        return `<td class="px-4 py-2.5 font-mono text-slate-200">${escapeHtml(isMoney ? formatCurrency(v) : v)}</td>`;
-                      })
-                      .join('')}</tr>`
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-        </div>` : ''}
-
-      <!-- Order Details Preview -->
-      <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs">
-          <span class="font-semibold text-slate-200">Order Details Preview</span>
-          <span class="text-slate-400">${skipDetails ? 'Skipped in browser (>50k rows)' : `Showing first ${orderPreviewRows.length} rows`}</span>
+        <!-- Summary KPI Grid -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          ${kpis
+            .map(([k, v]) => {
+              const isMoney = /revenue|fee|subtotal|amount/i.test(String(k));
+              const formatted = isMoney && typeof v === 'number' ? formatCurrency(v) : String(v ?? '—');
+              return `
+                <div class="bg-surface border border-hairline rounded-lg p-3.5">
+                  <div class="text-[10px] font-medium uppercase tracking-wider text-zinc-500">${escapeHtml(k)}</div>
+                  <div class="text-sm font-mono font-semibold text-zinc-100 mt-1 truncate" title="${escapeHtml(formatted)}">${escapeHtml(formatted)}</div>
+                </div>`;
+            })
+            .join('')}
         </div>
-        ${skipDetails
-          ? `<div class="p-6 text-xs text-amber-200 bg-amber-950/30">This report exceeds 50,000 rows; browser table preview is skipped to protect memory. Click <strong>Download .xlsx</strong> to open the complete dataset.</div>`
-          : orderPreviewRows.length
-          ? `<div class="overflow-x-auto">
-              <table class="w-full text-left text-xs">
-                <thead class="bg-slate-950/70 border-b border-slate-800 text-[11px] text-slate-400">
-                  <tr>${orderHeaders.map((h) => `<th class="px-3 py-2 whitespace-nowrap">${escapeHtml(h)}</th>`).join('')}</tr>
+
+        ${zoneRows.length ? `
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-surface border border-hairline rounded-lg p-4 space-y-2">
+              <div class="text-xs font-semibold text-zinc-200">Zone Seat Inventory (Sold vs Available)</div>
+              <div class="h-48"><canvas id="chart-zone-cap"></canvas></div>
+            </div>
+            <div class="bg-surface border border-hairline rounded-lg p-4 space-y-2">
+              <div class="text-xs font-semibold text-zinc-200">Zone Revenue Breakdown</div>
+              <div class="h-48"><canvas id="chart-zone-rev"></canvas></div>
+            </div>
+          </div>
+
+          <div class="bg-surface border border-hairline rounded-lg overflow-hidden">
+            <div class="px-4 py-3 border-b border-hairline text-xs font-semibold text-zinc-200">Zone Summary Sheet</div>
+            <div class="overflow-x-auto">
+              <table class="ops-table w-full text-left text-xs">
+                <thead class="bg-canvas/60 border-b border-hairline text-[11px] text-zinc-400">
+                  <tr>${Object.keys(zoneRows[0]).map((h) => `<th class="px-4 py-2">${escapeHtml(h)}</th>`).join('')}</tr>
                 </thead>
-                <tbody class="divide-y divide-slate-800">
-                  ${orderPreviewRows
-                    .map((r) => `<tr>${orderHeaders.map((_, i) => `<td class="px-3 py-2 font-mono text-slate-300 whitespace-nowrap">${escapeHtml(r[i] ?? '')}</td>`).join('')}</tr>`)
+                <tbody class="divide-y divide-hairline font-mono">
+                  ${zoneRows
+                    .map(
+                      (r) => `<tr class="hover:bg-subtle/40">${Object.entries(r)
+                        .map(([k, v]) => {
+                          const isMoney = /price|revenue|fee|amount/i.test(k) && typeof v === 'number';
+                          return `<td class="px-4 py-2 text-zinc-200">${escapeHtml(isMoney ? formatCurrency(v) : v)}</td>`;
+                        })
+                        .join('')}</tr>`
+                    )
                     .join('')}
                 </tbody>
               </table>
-            </div>`
-          : `<div class="p-6 text-center text-xs text-slate-500">No paid or pending orders recorded for this event yet.</div>`}
+            </div>
+          </div>` : ''}
+
+        <div class="bg-surface border border-hairline rounded-lg overflow-hidden">
+          <div class="px-4 py-3 border-b border-hairline flex items-center justify-between text-xs">
+            <span class="font-semibold text-zinc-200">Order Details Sheet Preview</span>
+            <span class="text-zinc-500">${skipDetails ? 'Browser preview skipped (>50,000 rows)' : `First ${orderPreviewRows.length} rows`}</span>
+          </div>
+          ${skipDetails
+            ? `<div class="p-5 text-xs text-amber-200 bg-amber-500/10">Workbook contains over 50,000 rows; in-browser table rendering is skipped to keep memory bounded. Click <strong>Download .xlsx</strong> to inspect all rows locally.</div>`
+            : orderPreviewRows.length
+            ? `<div class="overflow-x-auto">
+                <table class="ops-table w-full text-left text-xs font-mono">
+                  <thead class="bg-canvas/60 border-b border-hairline text-[11px] text-zinc-400 font-sans">
+                    <tr>${orderHeaders.map((h) => `<th class="px-3 py-2 whitespace-nowrap">${escapeHtml(h)}</th>`).join('')}</tr>
+                  </thead>
+                  <tbody class="divide-y divide-hairline">
+                    ${orderPreviewRows
+                      .map((r) => `<tr class="hover:bg-subtle/40">${orderHeaders.map((_, i) => `<td class="px-3 py-2 text-zinc-300 whitespace-nowrap">${escapeHtml(r[i] ?? '')}</td>`).join('')}</tr>`)
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+            : `<div class="p-6 text-center text-xs text-zinc-500">No order rows recorded for this event yet.</div>`}
+        </div>
       </div>
     `;
 
-    // Render Chart.js zone visuals
     if (zoneRows.length && typeof window.Chart !== 'undefined') {
       const labels = zoneRows.map((r) => r.Zone || r['Zone Code'] || Object.values(r)[0]);
       const soldData = zoneRows.map((r) => Number(r.Sold || r['Sold Seats'] || 0));
@@ -303,17 +302,17 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
           data: {
             labels,
             datasets: [
-              { label: 'Sold', data: soldData, backgroundColor: '#38bdf8' },
-              { label: 'Available', data: availData, backgroundColor: '#334155' },
+              { label: 'Sold', data: soldData, backgroundColor: '#6366F1' },
+              { label: 'Available', data: availData, backgroundColor: '#27272A' },
             ],
           },
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: { labels: { color: '#94a3b8', font: { size: 11 } } } },
+            plugins: { legend: { labels: { color: '#A1A1AA', font: { size: 11 } } } },
             scales: {
-              x: { stacked: true, ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
-              y: { stacked: true, beginAtZero: true, ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
+              x: { stacked: true, ticks: { color: '#A1A1AA' }, grid: { color: '#18181C' } },
+              y: { stacked: true, beginAtZero: true, ticks: { color: '#71717A' }, grid: { color: '#222228' } },
             },
           },
         })
@@ -327,8 +326,8 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
             datasets: [
               {
                 data: revData,
-                backgroundColor: ['#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa'],
-                borderColor: '#0f172a',
+                backgroundColor: ['#6366F1', '#10B981', '#F59E0B', '#0EA5E9', '#EC4899'],
+                borderColor: '#111114',
                 borderWidth: 2,
               },
             ],
@@ -336,7 +335,7 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
           options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: { position: 'right', labels: { color: '#94a3b8', font: { size: 11 } } } },
+            plugins: { legend: { position: 'right', labels: { color: '#A1A1AA', font: { size: 11 } } } },
           },
         })
       );
@@ -348,7 +347,6 @@ export async function renderReportsPage(queryParams = new URLSearchParams()) {
     if (cachedBlob) downloadBlob(cachedBlob, cachedFilename);
   };
 
-  // Auto-generate when arriving from an event page with ?event_id=
   if (queryParams.get('event_id')) {
     await generateAndPreview();
   }

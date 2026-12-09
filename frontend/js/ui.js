@@ -1,44 +1,85 @@
-/** Shared UI primitives: App Shell, Sidebar/Mobile Nav, Toasts, Modals, Badges, Access Denied. */
+/** Design System & Dual-Surface Application Shells (Customer Storefront + Operations Console). */
 
-import { isAdmin, isViewer, getUser, logout } from './auth.js';
+import { isAdmin, isViewer, canCreateEvents, getUser, logout } from './auth.js';
+import { iconSvg } from './icons.js';
 import { escapeHtml } from './utils.js';
 
-/** Render a consistent semantic status badge. */
-export function badgeHtml(label, tone = 'gray') {
+/** Render a restrained commercial SaaS status badge (6px radius, optional status dot). */
+export function badgeHtml(label, tone = 'gray', withDot = false) {
   const styles = {
-    green: 'bg-emerald-950/80 text-emerald-300 border-emerald-800/80',
-    amber: 'bg-amber-950/80 text-amber-300 border-amber-800/80',
-    red: 'bg-rose-950/80 text-rose-300 border-rose-800/80',
-    blue: 'bg-sky-950/80 text-sky-300 border-sky-800/80',
-    gray: 'bg-slate-800/80 text-slate-300 border-slate-700',
+    green: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25',
+    amber: 'bg-amber-500/10 text-amber-400 border-amber-500/25',
+    red: 'bg-rose-500/10 text-rose-400 border-rose-500/25',
+    blue: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25',
+    gray: 'bg-zinc-800/80 text-zinc-300 border-zinc-700/70',
   };
-  return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${styles[tone] || styles.gray}">${escapeHtml(label)}</span>`;
+  const dots = {
+    green: 'bg-emerald-400',
+    amber: 'bg-amber-400',
+    red: 'bg-rose-400',
+    blue: 'bg-indigo-400',
+    gray: 'bg-zinc-400',
+  };
+  const dotHtml = withDot ? `<span class="w-1.5 h-1.5 rounded-full ${dots[tone] || dots.gray}"></span>` : '';
+  return `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium border tracking-tight ${styles[tone] || styles.gray}">${dotHtml}${escapeHtml(label)}</span>`;
 }
 
-/** Show a color-coded floating toast with optional HTTP status and copyable X-Request-Id. */
+/** Render clean skeleton shimmer rows for loading states. */
+export function skeletonHtml(rows = 4, heightCls = 'h-11') {
+  return `<div class="space-y-2 py-1">${Array.from({ length: rows })
+    .map(() => `<div class="${heightCls} rounded-md bg-subtle/80 border border-hairline animate-pulse"></div>`)
+    .join('')}</div>`;
+}
+
+/** Render a consistent minimal empty state. */
+export function emptyStateHtml({ icon = 'events', title, description = '', actionHtml = '' }) {
+  return `
+    <div class="py-14 px-6 text-center border border-dashed border-hairline rounded-lg bg-surface/40">
+      <div class="w-9 h-9 mx-auto rounded-md bg-subtle border border-hairline flex items-center justify-center text-zinc-400 mb-3">
+        ${iconSvg(icon, 'w-4 h-4')}
+      </div>
+      <div class="text-sm font-medium text-zinc-200">${escapeHtml(title)}</div>
+      ${description ? `<p class="text-xs text-zinc-500 mt-1 max-w-md mx-auto leading-relaxed">${escapeHtml(description)}</p>` : ''}
+      ${actionHtml ? `<div class="mt-4 flex justify-center gap-2">${actionHtml}</div>` : ''}
+    </div>`;
+}
+
+/** Render a consistent actionable error state. */
+export function errorStateHtml({ title = 'Unable to load data', message, retryId = '' }) {
+  return `
+    <div class="p-5 rounded-lg border border-rose-900/70 bg-rose-950/20 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-0.5">
+        <div class="text-xs font-semibold text-rose-300">${escapeHtml(title)}</div>
+        <div class="text-xs text-rose-200/80">${escapeHtml(message)}</div>
+      </div>
+      ${retryId ? `<button type="button" id="${escapeHtml(retryId)}" class="px-3 py-1.5 rounded-md bg-subtle hover:bg-zinc-800 border border-stroke text-xs text-zinc-200">Retry</button>` : ''}
+    </div>`;
+}
+
+/** Show a compact Linear/Vercel-style floating toast with copyable X-Request-Id. */
 export function showToast(title, detail = '', tone = 'ok', reqId = '') {
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
   const user = getUser();
-  const styles = {
-    ok: 'bg-emerald-950/95 border-emerald-700 text-emerald-100',
-    warn: 'bg-amber-950/95 border-amber-700 text-amber-100',
-    err: 'bg-rose-950/95 border-rose-700 text-rose-100',
-    info: 'bg-sky-950/95 border-sky-700 text-sky-100',
+  const accents = {
+    ok: 'border-l-emerald-500',
+    warn: 'border-l-amber-500',
+    err: 'border-l-rose-500',
+    info: 'border-l-indigo-500',
   };
   const card = document.createElement('div');
-  card.className = `pointer-events-auto p-3.5 rounded-xl border shadow-2xl text-xs space-y-1 ${styles[tone] || styles.ok}`;
+  card.className = `pointer-events-auto bg-surface border border-stroke border-l-2 ${accents[tone] || accents.ok} rounded-md p-3.5 shadow-2xl text-xs space-y-1 text-zinc-200`;
   card.innerHTML = `
     <div class="flex items-start justify-between gap-2">
-      <div class="font-semibold">${escapeHtml(title)}</div>
-      <button type="button" class="opacity-60 hover:opacity-100 text-sm leading-none" aria-label="Dismiss">&times;</button>
+      <div class="font-medium text-zinc-100">${escapeHtml(title)}</div>
+      <button type="button" class="text-zinc-500 hover:text-zinc-200 leading-none" aria-label="Dismiss">&times;</button>
     </div>
-    ${detail ? `<div class="opacity-90 leading-relaxed">${escapeHtml(detail)}</div>` : ''}
+    ${detail ? `<div class="text-zinc-400 leading-relaxed">${escapeHtml(detail)}</div>` : ''}
     ${reqId ? `
-      <div class="pt-1 font-mono text-[10px] opacity-80 flex items-center gap-2">
-        <span>req: ${escapeHtml(reqId.slice(0, 12))}...</span>
-        <button type="button" data-copy="${escapeHtml(reqId)}" class="underline hover:opacity-100">Copy ID</button>
-        ${user?.role === 'admin' ? `<a href="#/admin/trace?request_id=${encodeURIComponent(reqId)}" class="underline text-amber-300">Trace</a>` : ''}
+      <div class="pt-1 font-mono text-[10px] text-zinc-500 flex items-center gap-2.5 tabular-nums">
+        <span>req ${escapeHtml(reqId.slice(0, 10))}</span>
+        <button type="button" data-copy="${escapeHtml(reqId)}" class="text-zinc-300 hover:text-white underline">Copy ID</button>
+        ${user?.role === 'admin' ? `<a href="#/ops/logs?request_id=${encodeURIComponent(reqId)}" class="text-indigo-400 hover:text-indigo-300 underline">Trace</a>` : ''}
       </div>` : ''}
   `;
   card.querySelector('button[aria-label="Dismiss"]').onclick = () => card.remove();
@@ -46,33 +87,66 @@ export function showToast(title, detail = '', tone = 'ok', reqId = '') {
   if (copyBtn) {
     copyBtn.onclick = () => {
       navigator.clipboard?.writeText(reqId);
-      copyBtn.textContent = 'Copied!';
+      copyBtn.textContent = 'Copied';
     };
   }
-  stack.prepend(card);
-  setTimeout(() => card.remove(), 5500);
+  stack.appendChild(card);
+  setTimeout(() => card.remove(), 5000);
 }
 
-/** Open a global modal dialog with escaped title and custom body/footer HTML. */
-export function openModal({ title, subtitle = '', bodyHtml, footerHtml = '', maxWidth = 'max-w-lg', dismissible = true }) {
-  const root = document.getElementById('modal-root');
+/** Open a right-hand slide-over drawer (preferred over center modals for forms & receipts). */
+export function openDrawer({ title, subtitle = '', bodyHtml, footerHtml = '', widthClass = 'max-w-lg' }) {
+  const root = document.getElementById('drawer-root');
+  if (!root) return null;
   root.innerHTML = `
-    <div class="bg-slate-900 border border-slate-700 rounded-2xl ${maxWidth} w-full shadow-2xl overflow-hidden">
-      <div class="px-5 py-4 border-b border-slate-800 flex items-start justify-between gap-3">
+    <div id="drawer-backdrop" class="fixed inset-0 bg-black/65 backdrop-blur-[1px]"></div>
+    <div class="fixed inset-y-0 right-0 w-full ${widthClass} bg-surface border-l border-hairline shadow-2xl flex flex-col z-10">
+      <div class="px-5 py-4 border-b border-hairline flex items-start justify-between gap-3">
         <div>
-          <h3 class="text-base font-semibold text-slate-100">${escapeHtml(title)}</h3>
-          ${subtitle ? `<p class="text-xs text-slate-400 mt-0.5">${escapeHtml(subtitle)}</p>` : ''}
+          <h3 class="text-sm font-semibold text-zinc-100">${escapeHtml(title)}</h3>
+          ${subtitle ? `<p class="text-xs text-zinc-400 mt-0.5">${escapeHtml(subtitle)}</p>` : ''}
         </div>
-        ${dismissible ? `<button type="button" id="modal-close-x" class="text-slate-400 hover:text-slate-100 text-lg leading-none">&times;</button>` : ''}
+        <button type="button" id="drawer-close-btn" class="p-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-subtle" aria-label="Close">
+          ${iconSvg('close', 'w-4 h-4')}
+        </button>
       </div>
-      <div id="modal-body" class="p-5 text-sm">${bodyHtml}</div>
-      ${footerHtml ? `<div id="modal-footer" class="px-5 py-3.5 bg-slate-950/60 border-t border-slate-800 flex justify-end gap-2">${footerHtml}</div>` : ''}
+      <div id="drawer-body" class="flex-1 overflow-y-auto p-5 text-xs">${bodyHtml}</div>
+      ${footerHtml ? `<div id="drawer-footer" class="px-5 py-3.5 border-t border-hairline bg-canvas/70 flex items-center justify-end gap-2">${footerHtml}</div>` : ''}
+    </div>
+  `;
+  root.classList.remove('hidden');
+  root.querySelector('#drawer-close-btn').onclick = closeDrawer;
+  root.querySelector('#drawer-backdrop').onclick = closeDrawer;
+  return root;
+}
+
+export function closeDrawer() {
+  const root = document.getElementById('drawer-root');
+  if (!root) return;
+  root.classList.add('hidden');
+  root.innerHTML = '';
+}
+
+/** Open a focused center modal (strictly for destructive confirmations, conflicts, and auth expiry). */
+export function openModal({ title, subtitle = '', bodyHtml, footerHtml = '', maxWidth = 'max-w-md', dismissible = true }) {
+  const root = document.getElementById('modal-root');
+  if (!root) return null;
+  root.innerHTML = `
+    <div class="bg-surface border border-stroke rounded-xl ${maxWidth} w-full shadow-2xl overflow-hidden">
+      <div class="px-5 py-4 border-b border-hairline flex items-start justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-zinc-100">${escapeHtml(title)}</h3>
+          ${subtitle ? `<p class="text-xs text-zinc-400 mt-0.5">${escapeHtml(subtitle)}</p>` : ''}
+        </div>
+        ${dismissible ? `<button type="button" id="modal-close-x" class="p-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-subtle" aria-label="Close">${iconSvg('close', 'w-4 h-4')}</button>` : ''}
+      </div>
+      <div id="modal-body" class="p-5 text-xs text-zinc-300">${bodyHtml}</div>
+      ${footerHtml ? `<div id="modal-footer" class="px-5 py-3 bg-canvas/80 border-t border-hairline flex justify-end gap-2">${footerHtml}</div>` : ''}
     </div>
   `;
   root.classList.remove('hidden');
   if (dismissible) {
-    const closeX = root.querySelector('#modal-close-x');
-    if (closeX) closeX.onclick = closeModal;
+    root.querySelector('#modal-close-x')?.addEventListener('click', closeModal);
     root.onclick = (e) => {
       if (e.target === root) closeModal();
     };
@@ -84,29 +158,31 @@ export function openModal({ title, subtitle = '', bodyHtml, footerHtml = '', max
 
 export function closeModal() {
   const root = document.getElementById('modal-root');
+  if (!root) return;
   root.classList.add('hidden');
   root.innerHTML = '';
 }
 
-/** Show a blocking modal when a 401 or WS 4001 indicates session expiration or revocation. */
+/** Show a blocking modal when HTTP 401 or WS 4001 indicates session expiration or revocation. */
 export function showSessionExpiredModal(returnHash) {
   const modal = openModal({
     title: 'Session Ended',
-    subtitle: 'Your session expired or was revoked by an administrator.',
-    bodyHtml: `<p class="text-slate-300 text-sm">Please sign in again to continue. You will be returned to your current page automatically.</p>`,
-    footerHtml: `<button type="button" id="btn-relogin" class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-medium text-white">Sign In Again</button>`,
+    subtitle: 'Your credentials expired or were revoked.',
+    bodyHtml: `<p class="text-zinc-300 leading-relaxed">Sign in again to continue. You will be returned to your current view automatically.</p>`,
+    footerHtml: `<button type="button" id="btn-relogin" class="px-3.5 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">Sign In Again</button>`,
     dismissible: false,
   });
-  modal.querySelector('#btn-relogin').onclick = () => {
+  modal?.querySelector('#btn-relogin')?.addEventListener('click', () => {
     closeModal();
     const target = returnHash && !returnHash.startsWith('#/login') ? `?next=${encodeURIComponent(returnHash)}` : '';
     location.hash = `#/login${target}`;
-  };
+  });
 }
 
-/** Toggle a button's loading label & disabled state while an async action runs. */
+/** Prevent accidental double submissions with disabled state + loading text. */
 export async function withButtonLoading(btn, loadingText, fn) {
   if (!btn) return fn();
+  if (btn.disabled) return undefined;
   const prev = btn.innerHTML;
   btn.disabled = true;
   btn.classList.add('opacity-60', 'cursor-wait');
@@ -120,212 +196,292 @@ export async function withButtonLoading(btn, loadingText, fn) {
   }
 }
 
-/** Build role-scoped sidebar navigation items from the authenticated user's real role. */
-function getNavGroups(user) {
+/* ============================================================================
+ * SURFACE A: CUSTOMER-FACING STOREFRONT SHELL (Ticketmaster + Linear Aesthetic)
+ * ============================================================================ */
+export function renderStorefrontShell({ activeRoute = '#/events', fullBleed = false }) {
+  const user = getUser();
+  const root = document.getElementById('app-root');
+  const roleTone = user?.role === 'admin' ? 'amber' : user?.role === 'viewer' ? 'green' : 'blue';
+  const opsEntryRoute = isAdmin(user) ? '#/ops/overview' : canCreateEvents(user) ? '#/ops/overview' : '#/ops/reports';
+  const opsLabel = isAdmin(user) ? 'Operations Console' : isViewer(user) ? 'Analytics & Reports' : 'Organizer Studio';
+
+  root.innerHTML = `
+    <div class="min-h-screen flex flex-col bg-canvas">
+      <header class="sticky top-0 z-30 h-14 bg-canvas/90 backdrop-blur-md border-b border-hairline">
+        <div class="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div class="flex items-center gap-6">
+            <a href="#/events" class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-zinc-100">
+              <span class="w-6 h-6 rounded-md bg-indigo-500/15 border border-indigo-500/40 text-indigo-400 flex items-center justify-center">
+                ${iconSvg('brand', 'w-3.5 h-3.5')}
+              </span>
+              <span>FlashTicket</span>
+            </a>
+            <nav class="hidden sm:flex items-center gap-1 text-xs">
+              <a href="#/events" class="px-3 py-1.5 rounded-md transition ${
+                activeRoute.startsWith('#/events') ? 'bg-subtle text-zinc-100 font-medium' : 'text-zinc-400 hover:text-zinc-200'
+              }">Discover Events</a>
+              ${!isViewer(user) ? `
+                <a href="#/my-orders" class="px-3 py-1.5 rounded-md transition ${
+                  activeRoute === '#/my-orders' ? 'bg-subtle text-zinc-100 font-medium' : 'text-zinc-400 hover:text-zinc-200'
+                }">My Tickets</a>` : ''}
+            </nav>
+          </div>
+
+          <div class="flex items-center gap-2.5">
+            <a href="${opsEntryRoute}" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-surface hover:bg-subtle border border-hairline text-xs text-zinc-300 transition">
+              ${iconSvg(isAdmin(user) ? 'monitoring' : 'overview', 'w-3.5 h-3.5 text-zinc-400')}
+              <span class="hidden md:inline">${escapeHtml(opsLabel)}</span>
+            </a>
+            <div class="hidden md:flex items-center gap-2 pl-2 border-l border-hairline text-xs">
+              <span class="text-zinc-400 max-w-[160px] truncate">${escapeHtml(user?.email || '')}</span>
+              ${badgeHtml((user?.role || '').toUpperCase(), roleTone)}
+            </div>
+            <button type="button" id="btn-store-logout" class="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-subtle" title="Sign Out">
+              ${iconSvg('logout', 'w-4 h-4')}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Mobile Secondary Strip -->
+      <div class="sm:hidden border-b border-hairline bg-surface px-4 py-2 flex items-center justify-between text-xs">
+        <div class="flex items-center gap-3">
+          <a href="#/events" class="${activeRoute.startsWith('#/events') ? 'text-indigo-400 font-medium' : 'text-zinc-400'}">Discover</a>
+          ${!isViewer(user) ? `<a href="#/my-orders" class="${activeRoute === '#/my-orders' ? 'text-indigo-400 font-medium' : 'text-zinc-400'}">My Tickets</a>` : ''}
+          <a href="${opsEntryRoute}" class="text-zinc-400">${escapeHtml(opsLabel)}</a>
+        </div>
+        ${badgeHtml((user?.role || '').toUpperCase(), roleTone)}
+      </div>
+
+      <main id="page-content" class="flex-1 ${fullBleed ? 'w-full' : 'max-w-7xl w-full mx-auto px-4 sm:px-6 py-7'}"></main>
+    </div>
+  `;
+
+  root.querySelector('#btn-store-logout')?.addEventListener('click', async () => {
+    await logout();
+    location.hash = '#/login?signed_out=1';
+  });
+
+  return root.querySelector('#page-content');
+}
+
+/* ============================================================================
+ * SURFACE B: OPERATIONS & OBSERVABILITY CONSOLE SHELL (Stripe + Datadog)
+ * ============================================================================ */
+function getOpsNavSections(user) {
   if (!user) return [];
-  const groups = [
+  const admin = isAdmin(user);
+  const viewer = isViewer(user);
+
+  const sections = [
     {
-      label: 'Discover',
-      items: [{ route: '#/events', label: 'Browse Events', icon: '🎟' }],
+      label: 'Workspace',
+      items: [{ route: '#/ops/overview', label: 'Overview', icon: 'overview' }],
+    },
+    {
+      label: 'Ticketing & Inventory',
+      items: [
+        ...(!viewer ? [{ route: '#/ops/events', label: 'Events', icon: 'events' }] : []),
+        ...(!viewer ? [{ route: '#/ops/orders', label: 'Orders', icon: 'orders' }] : []),
+        { route: '#/ops/seats', label: 'Seat Management', icon: 'seats' },
+        ...(!viewer ? [{ route: '#/ops/imports', label: 'Import Jobs', icon: 'upload' }] : []),
+        { route: '#/ops/reports', label: 'Reports', icon: 'reports' },
+      ],
     },
   ];
 
-  if (!isViewer(user)) {
-    groups.push({
-      label: 'Tickets',
-      items: [{ route: '#/orders', label: isAdmin(user) ? 'All Orders' : 'My Orders', icon: '🧾' }],
-    });
-    groups.push({
-      label: 'Manage',
+  if (admin) {
+    sections.push({
+      label: 'Observability & Admin',
       items: [
-        { route: '#/manage/events', label: isAdmin(user) ? 'All Events' : 'My Events', icon: '📅' },
-        { route: '#/manage/events/new', label: 'Create Event', icon: '＋' },
+        { route: '#/ops/monitoring', label: 'Real-Time Monitoring', icon: 'monitoring' },
+        { route: '#/ops/users', label: 'Users', icon: 'users' },
+        { route: '#/ops/logs', label: 'System Logs', icon: 'logs' },
       ],
     });
   }
 
-  groups.push({
-    label: 'Insights',
-    items: [{ route: '#/reports', label: 'Sales Reports', icon: '📊' }],
+  sections.push({
+    label: 'Preferences',
+    items: [{ route: '#/ops/settings', label: 'Settings', icon: 'settings' }],
   });
 
-  if (isAdmin(user)) {
-    groups.push({
-      label: 'Admin Ops',
-      items: [
-        { route: '#/admin/monitoring', label: 'Monitoring', icon: '📈' },
-        { route: '#/admin/alerts', label: 'Alerts', icon: '🚨' },
-        { route: '#/admin/trace', label: 'Request Tracer', icon: '🔍' },
-        { route: '#/admin/users', label: 'Users', icon: '👥' },
-      ],
-    });
-  }
-  return groups;
+  return sections.filter((s) => s.items.length > 0);
 }
 
-/** Render the unified application shell (sidebar, topbar, breadcrumbs, mobile bottom tabs). */
-export function renderAppShell({ activeRoute, title, description = '', breadcrumbs = [], actionsHtml = '', adminAlertBannerHtml = '' }) {
+export function renderOpsShell({
+  activeRoute,
+  title,
+  description = '',
+  breadcrumbs = [],
+  actionsHtml = '',
+  alertStripHtml = '',
+}) {
   const user = getUser();
   const root = document.getElementById('app-root');
-  const navGroups = getNavGroups(user);
+  const navSections = getOpsNavSections(user);
   const roleTone = user?.role === 'admin' ? 'amber' : user?.role === 'viewer' ? 'green' : 'blue';
 
-  const navHtml = navGroups
-    .map(
-      (g) => `
-      <div class="space-y-1">
-        <div class="px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(g.label)}</div>
-        ${g.items
-          .map((item) => {
-            const active = activeRoute === item.route || (item.route !== '#/events' && activeRoute.startsWith(item.route));
-            return `
-              <a href="${item.route}" class="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
-                active
-                  ? 'bg-sky-600/20 text-sky-300 border border-sky-700/60 font-medium'
-                  : 'text-slate-300 hover:bg-slate-800/70 hover:text-white border border-transparent'
-              }">
-                <span class="text-base leading-none">${item.icon}</span>
-                <span>${escapeHtml(item.label)}</span>
-              </a>`;
-          })
-          .join('')}
-      </div>`
-    )
-    .join('');
-
-  // Compact mobile bottom tabs (max 4 primary items scoped by role)
-  const mobileTabs = [
-    { route: '#/events', label: 'Events', icon: '🎟' },
-    ...(!isViewer(user) ? [{ route: '#/orders', label: 'Orders', icon: '🧾' }] : []),
-    ...(!isViewer(user) ? [{ route: '#/manage/events', label: 'Manage', icon: '📅' }] : []),
-    ...(isAdmin(user)
-      ? [{ route: '#/admin/monitoring', label: 'Monitor', icon: '📈' }]
-      : [{ route: '#/reports', label: 'Reports', icon: '📊' }]),
-  ].slice(0, 4);
+  const buildNavHtml = () =>
+    navSections
+      .map(
+        (sec) => `
+        <div class="space-y-0.5">
+          <div class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">${escapeHtml(sec.label)}</div>
+          ${sec.items
+            .map((item) => {
+              const active = activeRoute === item.route || activeRoute.startsWith(`${item.route}/`);
+              return `
+                <a href="${item.route}" class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs transition ${
+                  active
+                    ? 'bg-subtle text-zinc-100 font-medium border border-stroke/60'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-subtle/60 border border-transparent'
+                }">
+                  ${iconSvg(item.icon, `w-3.5 h-3.5 ${active ? 'text-indigo-400' : 'text-zinc-500'}`)}
+                  <span>${escapeHtml(item.label)}</span>
+                </a>`;
+            })
+            .join('')}
+        </div>`
+      )
+      .join('');
 
   const crumbHtml = breadcrumbs.length
-    ? `<nav class="text-xs text-slate-400 flex items-center gap-1.5 mb-1">${breadcrumbs
+    ? `<nav class="text-[11px] text-zinc-500 flex items-center gap-1.5 mb-1">${breadcrumbs
         .map((c, idx) =>
           c.href && idx < breadcrumbs.length - 1
-            ? `<a href="${c.href}" class="hover:text-sky-300">${escapeHtml(c.label)}</a><span>/</span>`
-            : `<span class="text-slate-300">${escapeHtml(c.label)}</span>`
+            ? `<a href="${c.href}" class="hover:text-zinc-200 transition">${escapeHtml(c.label)}</a><span>/</span>`
+            : `<span class="text-zinc-300">${escapeHtml(c.label)}</span>`
         )
         .join('')}</nav>`
     : '';
 
   root.innerHTML = `
-    <div class="min-h-screen flex bg-slate-950">
-      <!-- Desktop Fixed Sidebar -->
-      <aside class="hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 bg-slate-900 border-r border-slate-800">
-        <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <a href="#/events" class="text-lg font-bold tracking-tight text-sky-400">FlashTicket</a>
-          <span class="text-[10px] font-mono text-slate-500">v2.0</span>
+    <div class="min-h-screen flex bg-canvas">
+      <!-- Fixed Operations Sidebar (Desktop) -->
+      <aside class="hidden lg:flex lg:flex-col lg:w-56 lg:fixed lg:inset-y-0 bg-surface border-r border-hairline select-none">
+        <div class="h-12 px-4 border-b border-hairline flex items-center justify-between">
+          <a href="#/ops/overview" class="inline-flex items-center gap-2 text-xs font-semibold text-zinc-100 tracking-tight">
+            <span class="w-5 h-5 rounded bg-indigo-500/15 border border-indigo-500/40 text-indigo-400 flex items-center justify-center">
+              ${iconSvg('brand', 'w-3 h-3')}
+            </span>
+            <span>FlashTicket Ops</span>
+          </a>
+          <a href="/docs" target="_blank" class="text-[10px] font-mono text-zinc-500 hover:text-zinc-300">API</a>
         </div>
-        <nav class="flex-1 overflow-y-auto p-3 space-y-5">${navHtml}</nav>
-        <div class="p-3 border-t border-slate-800 space-y-2">
-          <div class="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-            <div class="text-xs font-medium text-slate-200 truncate">${escapeHtml(user?.email || '')}</div>
-            <div class="mt-1 flex items-center justify-between">
-              ${badgeHtml((user?.role || '').toUpperCase(), roleTone)}
-              <a href="/docs" target="_blank" class="text-[10px] text-slate-400 hover:text-sky-300 font-mono">/docs</a>
+
+        <div class="px-3 pt-3">
+          <a href="#/events" class="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-canvas border border-hairline hover:border-stroke text-[11px] text-zinc-300 transition">
+            <span>Customer Storefront</span>
+            ${iconSvg('external', 'w-3 h-3 text-zinc-500')}
+          </a>
+        </div>
+
+        <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5">${buildNavHtml()}</nav>
+
+        <div class="p-3 border-t border-hairline space-y-2">
+          <div class="flex items-center justify-between gap-2 px-1">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-zinc-200 truncate">${escapeHtml(user?.email || '')}</div>
+              <div class="mt-0.5">${badgeHtml((user?.role || '').toUpperCase(), roleTone)}</div>
             </div>
+            <button type="button" id="btn-ops-logout" class="p-1.5 rounded-md text-zinc-400 hover:text-rose-300 hover:bg-subtle" title="Sign Out">
+              ${iconSvg('logout', 'w-4 h-4')}
+            </button>
           </div>
-          <button type="button" id="btn-shell-logout" class="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:text-rose-200 text-xs text-slate-300 transition">Sign Out</button>
         </div>
       </aside>
 
-      <!-- Tablet/Mobile Drawer Sidebar -->
-      <div id="mobile-drawer" class="hidden fixed inset-0 z-40 lg:hidden">
-        <div id="drawer-backdrop" class="fixed inset-0 bg-black/70"></div>
-        <aside class="relative w-64 max-w-[80vw] h-full bg-slate-900 border-r border-slate-800 flex flex-col">
-          <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-            <span class="font-bold text-sky-400">FlashTicket</span>
-            <button type="button" id="drawer-close" class="text-slate-400 text-lg">&times;</button>
+      <!-- Mobile Operations Drawer -->
+      <div id="ops-mobile-drawer" class="hidden fixed inset-0 z-40 lg:hidden">
+        <div id="ops-drawer-backdrop" class="fixed inset-0 bg-black/70"></div>
+        <aside class="relative w-60 max-w-[82vw] h-full bg-surface border-r border-hairline flex flex-col">
+          <div class="h-12 px-4 border-b border-hairline flex items-center justify-between">
+            <span class="text-xs font-semibold text-zinc-100">FlashTicket Ops</span>
+            <button type="button" id="ops-drawer-close" class="p-1 text-zinc-400">${iconSvg('close', 'w-4 h-4')}</button>
           </div>
-          <nav class="flex-1 overflow-y-auto p-3 space-y-5">${navHtml}</nav>
-          <div class="p-3 border-t border-slate-800">
-            <button type="button" id="btn-drawer-logout" class="w-full py-2 rounded-lg bg-slate-800 text-xs text-rose-300">Sign Out (${escapeHtml(user?.email || '')})</button>
+          <div class="px-3 pt-3">
+            <a href="#/events" class="flex items-center justify-between px-2.5 py-1.5 rounded-md bg-canvas border border-hairline text-[11px] text-zinc-300">
+              <span>Customer Storefront</span>${iconSvg('external', 'w-3 h-3')}
+            </a>
+          </div>
+          <nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5">${buildNavHtml()}</nav>
+          <div class="p-3 border-t border-hairline">
+            <button type="button" id="btn-ops-drawer-logout" class="w-full py-1.5 rounded-md bg-subtle text-xs text-rose-300">Sign Out</button>
           </div>
         </aside>
       </div>
 
-      <!-- Main Content Column -->
-      <div class="flex-1 lg:pl-60 flex flex-col min-h-screen pb-16 lg:pb-0">
+      <!-- Main Workspace Column -->
+      <div class="flex-1 lg:pl-56 flex flex-col min-h-screen min-w-0">
         <!-- Mobile Top Bar -->
-        <header class="lg:hidden sticky top-0 z-20 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between">
-          <div class="flex items-center gap-3">
-            <button type="button" id="btn-open-drawer" class="p-1.5 rounded bg-slate-800 text-slate-200 text-sm" aria-label="Menu">☰</button>
-            <a href="#/events" class="font-bold text-sky-400">FlashTicket</a>
+        <header class="lg:hidden sticky top-0 z-20 h-12 bg-surface/95 backdrop-blur border-b border-hairline px-4 flex items-center justify-between">
+          <div class="flex items-center gap-2.5">
+            <button type="button" id="btn-open-ops-drawer" class="p-1.5 rounded-md bg-subtle text-zinc-200" aria-label="Open navigation">
+              ${iconSvg('menu', 'w-4 h-4')}
+            </button>
+            <span class="text-xs font-semibold text-zinc-100">FlashTicket Ops</span>
           </div>
-          <div class="flex items-center gap-2">
-            ${badgeHtml((user?.role || '').toUpperCase(), roleTone)}
-          </div>
+          ${badgeHtml((user?.role || '').toUpperCase(), roleTone)}
         </header>
 
-        ${adminAlertBannerHtml}
+        ${alertStripHtml}
 
-        <!-- Page Header -->
-        <div class="border-b border-slate-800/80 bg-slate-900/40">
-          <div class="max-w-6xl mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-end justify-between gap-4">
+        <!-- Compact Linear/Stripe Page Header -->
+        <div class="border-b border-hairline bg-surface/40">
+          <div class="max-w-[1360px] mx-auto px-4 sm:px-7 py-4 flex flex-wrap items-center justify-between gap-4">
             <div>
               ${crumbHtml}
-              <h1 class="text-xl sm:text-2xl font-bold text-slate-100">${escapeHtml(title)}</h1>
-              ${description ? `<p class="text-xs sm:text-sm text-slate-400 mt-1">${escapeHtml(description)}</p>` : ''}
+              <h1 class="text-lg font-semibold tracking-tight text-zinc-100">${escapeHtml(title)}</h1>
+              ${description ? `<p class="text-xs text-zinc-400 mt-0.5">${escapeHtml(description)}</p>` : ''}
             </div>
             ${actionsHtml ? `<div class="flex flex-wrap items-center gap-2">${actionsHtml}</div>` : ''}
           </div>
         </div>
 
-        <!-- Page Content Mount -->
-        <main id="page-content" class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6"></main>
+        <main id="page-content" class="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-7 py-6"></main>
       </div>
-
-      <!-- Mobile Bottom Navigation -->
-      <nav class="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-slate-900/95 backdrop-blur border-t border-slate-800 grid grid-cols-${mobileTabs.length}">
-        ${mobileTabs
-          .map((t) => {
-            const active = activeRoute === t.route || (t.route !== '#/events' && activeRoute.startsWith(t.route));
-            return `<a href="${t.route}" class="py-2 flex flex-col items-center gap-0.5 text-[11px] ${active ? 'text-sky-400 font-semibold' : 'text-slate-400'}">
-              <span>${t.icon}</span><span>${escapeHtml(t.label)}</span>
-            </a>`;
-          })
-          .join('')}
-      </nav>
     </div>
   `;
 
-  const doSignOut = async () => {
+  const doLogout = async () => {
     await logout();
     location.hash = '#/login?signed_out=1';
   };
-  root.querySelector('#btn-shell-logout')?.addEventListener('click', doSignOut);
-  root.querySelector('#btn-drawer-logout')?.addEventListener('click', doSignOut);
-  root.querySelector('#btn-open-drawer')?.addEventListener('click', () => {
-    root.querySelector('#mobile-drawer').classList.remove('hidden');
+  root.querySelector('#btn-ops-logout')?.addEventListener('click', doLogout);
+  root.querySelector('#btn-ops-drawer-logout')?.addEventListener('click', doLogout);
+  root.querySelector('#btn-open-ops-drawer')?.addEventListener('click', () => {
+    root.querySelector('#ops-mobile-drawer')?.classList.remove('hidden');
   });
-  const closeDrawer = () => root.querySelector('#mobile-drawer').classList.add('hidden');
-  root.querySelector('#drawer-close')?.addEventListener('click', closeDrawer);
-  root.querySelector('#drawer-backdrop')?.addEventListener('click', closeDrawer);
+  const hideDrawer = () => root.querySelector('#ops-mobile-drawer')?.classList.add('hidden');
+  root.querySelector('#ops-drawer-close')?.addEventListener('click', hideDrawer);
+  root.querySelector('#ops-drawer-backdrop')?.addEventListener('click', hideDrawer);
 
   return root.querySelector('#page-content');
 }
 
-/** Render a clean Access Denied page for unauthorized routes or 403 responses. */
-export function renderAccessDenied(reason = 'Your account role does not have permission to view this page.') {
+/** Backwards-compatible alias used by access-denied or shared views. */
+export function renderAppShell(opts) {
+  return renderOpsShell(opts);
+}
+
+/** Render a clean Access Denied state when a user visits a restricted route. */
+export function renderAccessDenied(reason = 'Your current account role does not have permission to access this resource.') {
   const user = getUser();
-  const content = renderAppShell({
-    activeRoute: '#/access-denied',
-    title: 'Access Denied',
-    description: 'Authorization enforced by backend policy.',
-  });
+  const content = renderStorefrontShell({ activeRoute: '#/access-denied' });
   content.innerHTML = `
-    <div class="max-w-md mx-auto mt-10 bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center space-y-4">
-      <div class="w-12 h-12 mx-auto rounded-full bg-rose-950 border border-rose-800 flex items-center justify-center text-xl">🔒</div>
-      <h2 class="text-lg font-semibold text-slate-100">Restricted Area</h2>
-      <p class="text-sm text-slate-400">${escapeHtml(reason)}</p>
-      <div class="text-xs text-slate-500">Current role: <span class="font-mono text-slate-300">${escapeHtml(user?.role || 'guest')}</span></div>
-      <div class="pt-2">
-        <a href="#/events" class="inline-flex px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-medium text-white">Back to Events</a>
+    <div class="max-w-md mx-auto mt-14 border border-hairline bg-surface rounded-lg p-7 text-center space-y-4">
+      <div class="w-10 h-10 mx-auto rounded-md bg-rose-500/10 border border-rose-500/25 text-rose-400 flex items-center justify-center">
+        ${iconSvg('lock', 'w-4 h-4')}
+      </div>
+      <div class="space-y-1">
+        <h2 class="text-base font-semibold text-zinc-100">Permission Denied</h2>
+        <p class="text-xs text-zinc-400 leading-relaxed">${escapeHtml(reason)}</p>
+      </div>
+      <div class="text-[11px] text-zinc-500">Signed in as <span class="font-mono text-zinc-300">${escapeHtml(user?.email || 'guest')}</span> (${escapeHtml(user?.role || 'none')})</div>
+      <div class="pt-1 flex justify-center gap-2">
+        <a href="#/events" class="px-3.5 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white">Return to Events</a>
       </div>
     </div>
   `;

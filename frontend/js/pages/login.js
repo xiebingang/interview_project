@@ -1,6 +1,7 @@
-/** Modern split-screen Login & Registration view (no 1-click role switcher). */
+/** Commercial SaaS Authentication View (#/login) — clean Linear/Vercel aesthetic, zero role switchers. */
 
 import { login, register } from '../auth.js';
+import { iconSvg } from '../icons.js';
 import { showToast, withButtonLoading } from '../ui.js';
 import { escapeHtml } from '../utils.js';
 
@@ -12,98 +13,83 @@ export function renderLoginPage(queryParams) {
 
   function render() {
     root.innerHTML = `
-      <div class="min-h-screen grid lg:grid-cols-2 bg-slate-950">
-        <!-- Brand / Value Panel -->
-        <div class="hidden lg:flex flex-col justify-between p-12 bg-gradient-to-br from-slate-900 via-slate-950 to-sky-950/40 border-r border-slate-800">
-          <div>
-            <div class="text-2xl font-bold tracking-tight text-sky-400">FlashTicket</div>
-            <p class="text-xs text-slate-400 mt-1 font-mono">High-Concurrency Ticketing & Live Operations</p>
+      <div class="min-h-screen flex flex-col justify-between bg-canvas px-4 py-8">
+        <!-- Minimal Header -->
+        <div class="max-w-6xl w-full mx-auto flex items-center justify-between">
+          <div class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-zinc-100">
+            <span class="w-6 h-6 rounded-md bg-indigo-500/15 border border-indigo-500/40 text-indigo-400 flex items-center justify-center">
+              ${iconSvg('brand', 'w-3.5 h-3.5')}
+            </span>
+            <span>FlashTicket</span>
           </div>
-          <div class="space-y-6 max-w-md">
-            <h1 class="text-3xl font-bold leading-tight text-slate-100">
-              Real-time seat maps built for flash-sale scale.
+          <a href="/docs" target="_blank" class="text-xs text-zinc-500 hover:text-zinc-300 font-mono">API Reference</a>
+        </div>
+
+        <!-- Centered Auth Panel -->
+        <div class="w-full max-w-[380px] mx-auto space-y-5 my-auto py-8">
+          <div class="space-y-1 text-center">
+            <h1 class="text-xl font-semibold tracking-tight text-zinc-100">
+              ${activeTab === 'signin' ? 'Sign in to FlashTicket' : 'Create your account'}
             </h1>
-            <p class="text-sm text-slate-400 leading-relaxed">
-              Atomic seat locking, sub-second multi-replica seat synchronization, constant-memory sales reporting, and live operational observability.
+            <p class="text-xs text-zinc-400">
+              ${activeTab === 'signin'
+                ? 'Enter your account credentials to access ticketing and operations.'
+                : 'Register a customer & organizer account in seconds.'}
             </p>
-            <div class="grid grid-cols-3 gap-3 pt-2 text-xs">
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <div class="text-emerald-400 font-bold text-base font-mono">0</div>
-                <div class="text-slate-400 mt-0.5">Oversells Guaranteed</div>
-              </div>
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <div class="text-sky-400 font-bold text-base font-mono">1s</div>
-                <div class="text-slate-400 mt-0.5">Live Telemetry</div>
-              </div>
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-                <div class="text-amber-400 font-bold text-base font-mono">100k</div>
-                <div class="text-slate-400 mt-0.5">Fast Seat Import</div>
-              </div>
-            </div>
           </div>
-          <div class="text-xs text-slate-500">
-            Authenticated via Argon2id &amp; Redis-backed instant session revocation.
+
+          ${signedOut ? `
+            <div class="px-3.5 py-2.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-xs text-center">
+              Signed out securely. Your previous session token has been revoked.
+            </div>` : ''}
+
+          <div class="bg-surface border border-hairline rounded-lg p-6 space-y-5">
+            <!-- Segmented Mode Switch -->
+            <div class="grid grid-cols-2 p-0.5 rounded-md bg-canvas border border-hairline text-xs">
+              <button type="button" id="tab-signin" class="py-1.5 rounded font-medium transition ${
+                activeTab === 'signin' ? 'bg-subtle text-zinc-100 border border-stroke/60' : 'text-zinc-400 hover:text-zinc-200'
+              }">Sign In</button>
+              <button type="button" id="tab-register" class="py-1.5 rounded font-medium transition ${
+                activeTab === 'register' ? 'bg-subtle text-zinc-100 border border-stroke/60' : 'text-zinc-400 hover:text-zinc-200'
+              }">Create Account</button>
+            </div>
+
+            <div id="auth-error-banner" class="hidden px-3 py-2.5 rounded-md bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs"></div>
+
+            <form id="auth-form" class="space-y-4" novalidate>
+              <div class="space-y-1.5">
+                <label for="auth-email" class="block text-xs font-medium text-zinc-300">Email</label>
+                <input id="auth-email" type="email" autocomplete="email" required placeholder="name@company.com"
+                  class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600" />
+              </div>
+
+              <div class="space-y-1.5">
+                <label for="auth-password" class="block text-xs font-medium text-zinc-300">Password</label>
+                <div class="relative">
+                  <input id="auth-password" type="password" autocomplete="${activeTab === 'signin' ? 'current-password' : 'new-password'}" required placeholder="••••••••"
+                    class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 pr-14 text-sm text-zinc-100 placeholder:text-zinc-600" />
+                  <button type="button" id="toggle-pw" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-zinc-400 hover:text-zinc-200 px-1.5 py-0.5">Show</button>
+                </div>
+                ${activeTab === 'register' ? `<div id="pw-hint" class="text-[11px] text-zinc-500">Minimum 8 characters required.</div>` : ''}
+              </div>
+
+              ${activeTab === 'register' ? `
+                <div class="space-y-1.5">
+                  <label for="auth-confirm" class="block text-xs font-medium text-zinc-300">Confirm password</label>
+                  <input id="auth-confirm" type="password" autocomplete="new-password" required placeholder="Repeat password"
+                    class="w-full bg-canvas border border-hairline focus:border-indigo-500 focus:outline-none rounded-md px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600" />
+                </div>` : ''}
+
+              <button type="submit" id="auth-submit" class="w-full py-2 rounded-md bg-indigo-500 hover:bg-indigo-400 text-xs font-medium text-white transition">
+                ${activeTab === 'signin' ? 'Continue' : 'Create Account'}
+              </button>
+            </form>
           </div>
         </div>
 
-        <!-- Authentication Card -->
-        <div class="flex items-center justify-center p-6 sm:p-10">
-          <div class="w-full max-w-md space-y-6">
-            <div class="lg:hidden text-center">
-              <div class="text-2xl font-bold text-sky-400">FlashTicket</div>
-              <p class="text-xs text-slate-400 mt-1">Sign in to book tickets or manage events</p>
-            </div>
-
-            ${signedOut ? `
-              <div class="p-3 rounded-xl bg-emerald-950/60 border border-emerald-800 text-emerald-200 text-xs text-center">
-                You have been signed out securely. Your previous token has been revoked.
-              </div>` : ''}
-
-            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
-              <!-- Mode Tabs -->
-              <div class="grid grid-cols-2 p-1 rounded-xl bg-slate-950 border border-slate-800 text-sm">
-                <button type="button" id="tab-signin" class="py-2 rounded-lg font-medium transition ${
-                  activeTab === 'signin' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
-                }">Sign In</button>
-                <button type="button" id="tab-register" class="py-2 rounded-lg font-medium transition ${
-                  activeTab === 'register' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
-                }">Create Account</button>
-              </div>
-
-              <div id="auth-error-banner" class="hidden p-3 rounded-xl bg-rose-950/70 border border-rose-800 text-rose-200 text-xs"></div>
-
-              <form id="auth-form" class="space-y-4" novalidate>
-                <div class="space-y-1.5">
-                  <label for="auth-email" class="block text-xs font-medium text-slate-300">Email address</label>
-                  <input id="auth-email" type="email" autocomplete="email" required placeholder="you@example.com"
-                    class="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none rounded-lg px-3.5 py-2.5 text-sm text-slate-100" />
-                </div>
-
-                <div class="space-y-1.5">
-                  <label for="auth-password" class="block text-xs font-medium text-slate-300">Password</label>
-                  <div class="relative">
-                    <input id="auth-password" type="password" autocomplete="${activeTab === 'signin' ? 'current-password' : 'new-password'}" required placeholder="••••••••"
-                      class="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none rounded-lg px-3.5 py-2.5 pr-16 text-sm text-slate-100" />
-                    <button type="button" id="toggle-pw" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-200 px-1.5 py-0.5">Show</button>
-                  </div>
-                  ${activeTab === 'register' ? `<div id="pw-hint" class="text-[11px] text-slate-400">Must be at least 8 characters.</div>` : ''}
-                </div>
-
-                ${activeTab === 'register' ? `
-                  <div class="space-y-1.5">
-                    <label for="auth-confirm" class="block text-xs font-medium text-slate-300">Confirm password</label>
-                    <input id="auth-confirm" type="password" autocomplete="new-password" required placeholder="Re-enter password"
-                      class="w-full bg-slate-950 border border-slate-800 focus:border-sky-500 focus:outline-none rounded-lg px-3.5 py-2.5 text-sm text-slate-100" />
-                  </div>
-                  <p class="text-[11px] text-slate-500">New accounts are assigned the standard <span class="font-mono text-slate-300">User</span> role.</p>
-                ` : ''}
-
-                <button type="submit" id="auth-submit" class="w-full py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-sm font-semibold text-white transition">
-                  ${activeTab === 'signin' ? 'Sign In' : 'Create Account'}
-                </button>
-              </form>
-            </div>
-          </div>
+        <!-- Subtle Footer -->
+        <div class="text-center text-[11px] text-zinc-600">
+          Protected by Argon2id credential hashing &amp; real-time session revocation.
         </div>
       </div>
     `;
@@ -129,8 +115,8 @@ export function renderLoginPage(queryParams) {
       const hint = root.querySelector('#pw-hint');
       pwInput.addEventListener('input', () => {
         const len = pwInput.value.length;
-        hint.textContent = len >= 8 ? '✓ Meets minimum length (8+ chars)' : `${len}/8 characters minimum`;
-        hint.className = `text-[11px] ${len >= 8 ? 'text-emerald-400' : 'text-slate-400'}`;
+        hint.textContent = len >= 8 ? 'Meets 8-character requirement' : `${len} / 8 characters`;
+        hint.className = `text-[11px] ${len >= 8 ? 'text-emerald-400' : 'text-zinc-500'}`;
       });
     }
 
@@ -147,8 +133,8 @@ export function renderLoginPage(queryParams) {
       const password = pwInput.value;
       const submitBtn = root.querySelector('#auth-submit');
 
-      if (!email || !email.includes('@')) return showError('Please enter a valid email address.');
-      if (!password) return showError('Please enter your password.');
+      if (!email || !email.includes('@')) return showError('Enter a valid email address.');
+      if (!password) return showError('Enter your password.');
 
       if (activeTab === 'register') {
         const confirmPw = root.querySelector('#auth-confirm').value;
@@ -160,14 +146,14 @@ export function renderLoginPage(queryParams) {
           if (!regRes.ok) return showError(regRes.errorMessage);
           const logRes = await login(email, password);
           if (!logRes.ok) return showError(logRes.errorMessage);
-          showToast('Account Created', `Signed in as ${email}`, 'ok', logRes.reqId);
+          showToast('Account created', `Signed in as ${escapeHtml(email)}`, 'ok', logRes.reqId);
           location.hash = nextRoute.startsWith('#/') ? nextRoute : '#/events';
         });
       } else {
         await withButtonLoading(submitBtn, 'Signing in...', async () => {
           const logRes = await login(email, password);
           if (!logRes.ok) return showError(logRes.errorMessage);
-          showToast('Welcome back', `Signed in as ${email}`, 'ok', logRes.reqId);
+          showToast('Signed in', email, 'ok', logRes.reqId);
           location.hash = nextRoute.startsWith('#/') ? nextRoute : '#/events';
         });
       }

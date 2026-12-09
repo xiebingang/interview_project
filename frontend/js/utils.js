@@ -1,4 +1,7 @@
-/** Shared pure helpers: XSS escaping, date/currency formatting, service fee math, CSV export. */
+/** Shared pure helpers: XSS escaping, timezone/density preferences, pricing math, and data normalization. */
+
+const TZ_PREF_KEY = 'ft_pref_timezone';
+const DENSITY_PREF_KEY = 'ft_pref_density';
 
 /** Escape untrusted text before inserting into HTML templates to prevent XSS. */
 export function escapeHtml(value) {
@@ -10,8 +13,10 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-/** Return the user's detected IANA timezone name (fallback Asia/Taipei). */
+/** Return the user's preferred or detected IANA timezone (fallback Asia/Taipei). */
 export function getLocalTimeZone() {
+  const saved = localStorage.getItem(TZ_PREF_KEY);
+  if (saved) return saved;
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Taipei';
   } catch {
@@ -19,26 +24,77 @@ export function getLocalTimeZone() {
   }
 }
 
-/** Format an ISO timestamp in local (or specified) timezone with explicit TZ label. */
-export function formatDateTime(iso, tz = getLocalTimeZone()) {
+export function setPreferredTimeZone(tz) {
+  if (tz) localStorage.setItem(TZ_PREF_KEY, tz);
+  else localStorage.removeItem(TZ_PREF_KEY);
+}
+
+/** Read or persist operations table density preference ('comfortable' | 'compact'). */
+export function getTableDensity() {
+  return localStorage.getItem(DENSITY_PREF_KEY) || 'comfortable';
+}
+
+export function setTableDensity(density) {
+  const val = density === 'compact' ? 'compact' : 'comfortable';
+  localStorage.setItem(DENSITY_PREF_KEY, val);
+  document.body.dataset.density = val;
+}
+
+/** Format an ISO timestamp in user's preferred (or specified) timezone. */
+export function formatDateTime(iso, tz = getLocalTimeZone(), includeTz = false) {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  const formatted = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-    .format(d)
-    .replace(',', '');
-  return `${formatted} (${tz})`;
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    })
+      .format(d)
+      .replace(',', '');
+    return includeTz ? `${formatted} (${tz})` : formatted;
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
 }
 
-/** Format relative time (e.g., "3m ago", "2h ago"). */
+/** Format a compact calendar badge { month: 'DEC', day: '09' } for Event Discovery cards. */
+export function formatCalendarBadge(iso, tz = getLocalTimeZone()) {
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return { month: 'TBD', day: '--' };
+  try {
+    const month = new Intl.DateTimeFormat('en-US', { timeZone: tz, month: 'short' }).format(d).toUpperCase();
+    const day = new Intl.DateTimeFormat('en-US', { timeZone: tz, day: '2-digit' }).format(d);
+    return { month, day };
+  } catch {
+    return { month: 'EVT', day: '--' };
+  }
+}
+
+/** Format HH:MM:SS timestamp for 1-second telemetry chart axes and freshness labels. */
+export function formatTimeOnly(iso, tz = getLocalTimeZone()) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return d.toTimeString().slice(0, 8);
+  }
+}
+
+/** Format relative time (e.g., "4s ago", "12m ago", "2h ago"). */
 export function formatRelativeTime(iso) {
   if (!iso) return '—';
   const diffSec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
@@ -54,13 +110,19 @@ export function formatCurrency(amount) {
   return `$${num.toLocaleString('en-US')}`;
 }
 
+/** Shorten UUIDs cleanly for dense tables while preserving full copyable value. */
+export function shortId(id) {
+  const s = String(id ?? '');
+  return s.length > 12 ? s.slice(0, 8) : s;
+}
+
 /** Compute 5% service fee rounded half-up to match backend ROUND_HALF_UP. */
 export function calcServiceFee(subtotal) {
   return Math.floor(Number(subtotal || 0) * 0.05 + 0.5);
 }
 
-/** Determine sale window state and human-readable badge text. */
-export function getSaleWindowState(ev) {
+/** Determine sale window state and human-readable status metadata. */
+export function getSaleWindowState(ev, isSoldOut = false) {
   const now = Date.now();
   const start = new Date(ev.sale_start_at).getTime();
   const end = new Date(ev.sale_end_at).getTime();
@@ -77,19 +139,37 @@ export function getSaleWindowState(ev) {
   if (now > end) {
     return { state: 'ended', label: 'Sale Ended', tone: 'gray' };
   }
-  return { state: 'open', label: 'On Sale Now', tone: 'green' };
+  if (isSoldOut) {
+    return { state: 'sold_out', label: 'Sold Out', tone: 'red' };
+  }
+  return { state: 'open', label: 'On Sale', tone: 'green' };
 }
 
-/** Derive user-friendly payment status from existing Order fields. */
+/** Derive user-friendly payment status from existing OrderResponse fields. */
 export function derivePaymentStatus(order) {
   if (order.status === 'PAID') return { label: 'Paid', tone: 'green' };
   if (order.status === 'PENDING_PAYMENT') return { label: 'Awaiting Payment', tone: 'amber' };
-  if (order.status === 'EXPIRED') return { label: 'Expired', tone: 'gray' };
+  if (order.status === 'EXPIRED') return { label: 'Hold Expired', tone: 'gray' };
   if (order.status === 'CANCELLED' && order.payment_id) return { label: 'Payment Failed', tone: 'red' };
   return { label: 'Cancelled', tone: 'gray' };
 }
 
-/** Trigger browser file download from a Blob or string. */
+/** Normalize API responses that return either a top-level Array or { items: [...] } / { series: [...] }. */
+export function unwrapList(data) {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.series)) return data.series;
+  return [];
+}
+
+/** Normalize an OrderResponse so line items are always accessible via order.items (array). */
+export function normalizeOrder(order) {
+  if (!order) return null;
+  const items = Array.isArray(order.items) ? order.items : Array.isArray(order.seats) ? order.seats : [];
+  return { ...order, id: String(order.id), items };
+}
+
+/** Trigger browser file download from a Blob. */
 export function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -101,7 +181,7 @@ export function downloadBlob(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
-/** Convert array of row objects into a properly escaped CSV string. */
+/** Convert array of row arrays into a properly escaped CSV string. */
 export function toCsv(headers, rows) {
   const esc = (v) => {
     const s = String(v ?? '');

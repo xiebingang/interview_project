@@ -1,19 +1,31 @@
-/** FlashTicket SPA entry point: hash router, lifecycle cleanup, auth/offline guards. */
+/**
+ * FlashTicket Commercial SaaS SPA Entry Point:
+ * Routes Customer Storefront (#/events*, #/my-orders) and Operations Console (#/ops/*)
+ * with backward-compatible legacy route aliases, lifecycle teardown, and multi-tab auth sync.
+ */
 
 import { setSessionExpiredHandler } from './api.js';
-import { getUser, loadCurrentUser, initMultiTabAuthSync } from './auth.js';
-import { renderAccessDenied, showSessionExpiredModal, closeModal } from './ui.js';
+import { getUser, initMultiTabAuthSync, loadCurrentUser } from './auth.js';
+import { closeDrawer, closeModal, renderAccessDenied, showSessionExpiredModal } from './ui.js';
+import { getTableDensity, setTableDensity } from './utils.js';
 import { renderLoginPage } from './pages/login.js';
-import { renderBrowseEvents, renderManageEvents, renderEventWizard } from './pages/events.js';
+import {
+  renderBrowseEvents,
+  renderEventDetailPage,
+  renderEventWizard,
+  renderManageEvents,
+} from './pages/events.js';
 import { renderSeatImportPage } from './pages/import_seats.js';
-import { renderSeatMapPage } from './pages/seat_map.js';
-import { renderOrdersPage } from './pages/orders.js';
+import { renderOpsSeatsPage, renderSeatMapPage } from './pages/seat_map.js';
+import { renderCustomerOrdersPage, renderOrdersPage } from './pages/orders.js';
 import { renderReportsPage } from './pages/reports.js';
 import {
-  renderAdminMonitoring,
   renderAdminAlerts,
+  renderAdminMonitoring,
   renderAdminTrace,
   renderAdminUsers,
+  renderOpsOverviewPage,
+  renderSettingsPage,
 } from './pages/admin.js';
 
 let activeCleanup = null;
@@ -27,7 +39,7 @@ function parseHash() {
   return { path: path.replace(/\/+$/, '') || '/events', query: new URLSearchParams(queryPart) };
 }
 
-/** Tear down previous view's WebSockets, timers, and Chart.js instances. */
+/** Tear down previous view's WebSockets, timers, drawers, modals, and Chart.js instances. */
 function runCleanup() {
   if (typeof activeCleanup === 'function') {
     try {
@@ -38,6 +50,7 @@ function runCleanup() {
   }
   activeCleanup = null;
   closeModal();
+  closeDrawer();
 }
 
 /** Resolve and mount the view matching the current hash route. */
@@ -48,7 +61,6 @@ async function route() {
   const { path, query } = parseHash();
   const user = getUser();
 
-  // Authentication gate: require real sign-in for all routes except /login
   if (path === '/login') {
     if (user && query.get('signed_out') !== '1') {
       location.hash = '#/events';
@@ -66,34 +78,49 @@ async function route() {
 
   let cleanup = null;
 
-  // Match static and parameterized routes
+  // Surface A: Customer-Facing Storefront
   if (path === '/' || path === '/events') {
     cleanup = await renderBrowseEvents();
   } else if (/^\/events\/\d+$/.test(path)) {
     const id = Number(path.split('/')[2]);
+    cleanup = await renderEventDetailPage(id);
+  } else if (/^\/events\/\d+\/book$/.test(path)) {
+    const id = Number(path.split('/')[2]);
     cleanup = await renderSeatMapPage(id);
-  } else if (path === '/orders') {
-    cleanup = await renderOrdersPage();
-  } else if (path === '/manage/events') {
-    cleanup = await renderManageEvents();
+  } else if (path === '/my-orders') {
+    cleanup = await renderCustomerOrdersPage();
+
+  // Surface B: Operations & Observability Console
+  } else if (path === '/ops' || path === '/ops/overview') {
+    cleanup = await renderOpsOverviewPage();
+  } else if (path === '/ops/events' || path === '/manage/events') {
+    cleanup = await renderManageEvents(query);
   } else if (path === '/manage/events/new') {
     cleanup = await renderEventWizard(null);
   } else if (/^\/manage\/events\/\d+\/edit$/.test(path)) {
     const id = Number(path.split('/')[3]);
     cleanup = await renderEventWizard(id);
+  } else if (path === '/ops/seats') {
+    cleanup = await renderOpsSeatsPage(query);
+  } else if (path === '/ops/imports') {
+    cleanup = await renderSeatImportPage(query);
   } else if (/^\/manage\/events\/\d+\/import$/.test(path)) {
     const id = Number(path.split('/')[3]);
     cleanup = await renderSeatImportPage(id);
-  } else if (path === '/reports') {
-    cleanup = await renderReportsPage(query);
-  } else if (path === '/admin/monitoring') {
+  } else if (path === '/ops/orders' || path === '/orders') {
+    cleanup = await renderOrdersPage();
+  } else if (path === '/ops/monitoring' || path === '/admin/monitoring') {
     cleanup = await renderAdminMonitoring();
-  } else if (path === '/admin/alerts') {
+  } else if (path === '/ops/alerts' || path === '/admin/alerts') {
     cleanup = await renderAdminAlerts();
-  } else if (path === '/admin/trace') {
-    cleanup = await renderAdminTrace(query);
-  } else if (path === '/admin/users') {
+  } else if (path === '/ops/reports' || path === '/reports') {
+    cleanup = await renderReportsPage(query);
+  } else if (path === '/ops/users' || path === '/admin/users') {
     cleanup = await renderAdminUsers();
+  } else if (path === '/ops/logs' || path === '/admin/trace') {
+    cleanup = await renderAdminTrace(query);
+  } else if (path === '/ops/settings') {
+    cleanup = await renderSettingsPage();
   } else if (path === '/access-denied') {
     renderAccessDenied();
   } else {
@@ -101,7 +128,6 @@ async function route() {
     return;
   }
 
-  // If another navigation happened while this view was mounting, clean up immediately
   if (currentSerial !== routeSerial) {
     if (typeof cleanup === 'function') cleanup();
     return;
@@ -109,14 +135,14 @@ async function route() {
   activeCleanup = typeof cleanup === 'function' ? cleanup : null;
 }
 
-/** Update the global offline indicator banner. */
 function syncOnlineBanner() {
   const banner = document.getElementById('offline-banner');
   if (banner) banner.classList.toggle('hidden', navigator.onLine);
 }
 
-/** Bootstrap the application once the DOM is ready. */
 async function bootstrap() {
+  setTableDensity(getTableDensity());
+
   setSessionExpiredHandler(() => {
     runCleanup();
     showSessionExpiredModal(location.hash);

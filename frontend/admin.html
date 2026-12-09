@@ -2,16 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Redirecting to Admin — FlashTicket</title>
+  <title>Redirecting — FlashTicket Operations</title>
   <script>
-    // Legacy bookmark shim redirecting /admin.html to the unified admin monitoring route
-    const reqId = new URLSearchParams(location.search).get('request_id');
-    location.replace(
-      reqId
-        ? `/index.html#/admin/trace?request_id=${encodeURIComponent(reqId)}`
-        : '/index.html#/admin/monitoring'
-    );
+    // Preserve legacy /admin.html and /admin.html?request_id=... links
+    const params = new URLSearchParams(window.location.search);
+    const reqId = params.get('request_id');
+    const target = reqId
+      ? `/index.html#/ops/logs?request_id=${encodeURIComponent(reqId)}`
+      : '/index.html#/ops/monitoring';
+    window.location.replace(target);
   </script>
 </head>
-<body class="bg-slate-950 text-slate-200 p-6 font-sans">Redirecting...</body>
+<body style="background:#09090B;color:#A1A1AA;font-family:sans-serif;padding:2rem;font-size:13px;">
+  Redirecting to FlashTicket Operations Console...
+</body>
 </html>

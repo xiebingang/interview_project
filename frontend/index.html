@@ -1,20 +1,28 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FlashTicket — Ticketing & Real-Time Operations</title>
+  <title>FlashTicket — Event Ticketing &amp; Real-Time Operations</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
+      darkMode: 'class',
       theme: {
         extend: {
           fontFamily: {
-            sans: ['Inter', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+          colors: {
+            canvas: '#09090B',
+            surface: '#111114',
+            subtle: '#18181C',
+            hairline: '#222228',
+            stroke: '#32323A',
           },
         },
       },
@@ -23,40 +31,86 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <style>
-    @keyframes seatPulse {
-      0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.9); }
-      50% { transform: scale(1.14); box-shadow: 0 0 0 7px rgba(56, 189, 248, 0); }
-      100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #09090B;
+      --bg-surface: #111114;
+      --bg-subtle: #18181C;
+      --border-hairline: #222228;
+      --border-strong: #32323A;
     }
-    .seat-pulse { animation: seatPulse 0.7s ease-out; }
+
+    body {
+      background-color: var(--bg-canvas);
+      color: #F4F4F5;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    }
+
+    /* Prevent numeric jitter during 1-second telemetry and countdown updates */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Color-blind-safe geometric seat textures (zero distracting bounce animations) */
     .seat-pattern-sold {
       background-image: repeating-linear-gradient(
         -45deg,
-        rgba(255, 255, 255, 0.08),
-        rgba(255, 255, 255, 0.08) 4px,
-        transparent 4px,
-        transparent 8px
+        rgba(255, 255, 255, 0.07),
+        rgba(255, 255, 255, 0.07) 3px,
+        transparent 3px,
+        transparent 6px
       );
     }
+
     .seat-pattern-locked {
-      background-image: radial-gradient(rgba(15, 23, 42, 0.25) 1.5px, transparent 1.5px);
-      background-size: 6px 6px;
+      background-image: repeating-linear-gradient(
+        45deg,
+        rgba(245, 158, 11, 0.14),
+        rgba(245, 158, 11, 0.14) 2px,
+        transparent 2px,
+        transparent 6px
+      );
+    }
+
+    /* Subtle flash ring when a seat state changes via live WebSocket */
+    @keyframes seatDeltaFlash {
+      0% { box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.85); }
+      100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0); }
+    }
+    .seat-delta-flash {
+      animation: seatDeltaFlash 0.55s ease-out;
+    }
+
+    /* Compact custom scrollbars for high-density operations tables */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #09090B; }
+    ::-webkit-scrollbar-thumb { background: #27272A; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3F3F46; }
+
+    /* Compact table density preference */
+    body[data-density="compact"] .ops-table td,
+    body[data-density="compact"] .ops-table th {
+      padding-top: 0.45rem;
+      padding-bottom: 0.45rem;
     }
   </style>
 </head>
-<body class="bg-slate-950 text-slate-100 font-sans antialiased min-h-screen">
-  <!-- Offline connectivity banner -->
-  <div id="offline-banner" class="hidden fixed top-0 inset-x-0 z-50 bg-rose-900 border-b border-rose-700 text-rose-100 text-xs text-center py-2 px-4 font-medium">
-    You are currently offline. Live updates and booking actions will resume once connectivity returns.
+<body class="bg-canvas text-zinc-100 font-sans antialiased min-h-screen selection:bg-indigo-500/30 selection:text-indigo-200">
+  <!-- Network offline banner -->
+  <div id="offline-banner" class="hidden fixed top-0 inset-x-0 z-50 bg-rose-950 border-b border-rose-800 text-rose-200 text-xs text-center py-2 px-4 font-medium">
+    Network connection lost. Real-time streams and checkout actions will resume automatically when back online.
   </div>
 
-  <!-- Floating toast notification stack -->
-  <div id="toast-stack" aria-live="polite" class="fixed top-4 right-4 z-50 space-y-2 max-w-sm w-full pointer-events-none"></div>
+  <!-- Lightweight toast stack -->
+  <div id="toast-stack" aria-live="polite" class="fixed bottom-5 right-5 z-50 space-y-2 max-w-sm w-full pointer-events-none"></div>
 
-  <!-- Global modal root -->
-  <div id="modal-root" class="hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"></div>
+  <!-- Slide-over drawer root (used for receipts, event forms, and non-destructive inspection) -->
+  <div id="drawer-root" class="hidden fixed inset-0 z-40"></div>
 
-  <!-- Main application mount -->
+  <!-- Center modal root (reserved strictly for destructive confirmations, conflict resolution, and auth expiry) -->
+  <div id="modal-root" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4"></div>
+
+  <!-- Primary application mount -->
   <div id="app-root" class="min-h-screen"></div>
 
   <script type="module" src="/js/app.js"></script>
