@@ -17,7 +17,8 @@ pgdata/
 redisdata/
 *.xlsx
 *.csv
-!sample_data/*.csv
+!sample_data/seats_sample.csv
+openapi.json
 
 # Loadtest temporary outputs
 loadtest/results/

@@ -25,6 +25,8 @@ services:
   test:
     build:
       context: ./backend
+      args:
+        INSTALL_DEV: "true"
     command: ["pytest", "-v", "--tb=short"]
     environment:
       APP_ENV: test

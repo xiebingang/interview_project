@@ -32,6 +32,8 @@ services:
         soft: 16384
         hard: 16384
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       REPLICA_ID: api-1
       RUN_MIGRATIONS: "true"
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
@@ -39,6 +41,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      SEAT_LOCK_TTL_SECONDS: ${SEAT_LOCK_TTL_SECONDS:-600}
+      MAX_TICKETS_PER_USER_PER_EVENT: ${MAX_TICKETS_PER_USER_PER_EVENT:-4}
+      SERVICE_FEE_RATE: ${SERVICE_FEE_RATE:-0.05}
+      METRICS_FLUSH_INTERVAL_SECONDS: ${METRICS_FLUSH_INTERVAL_SECONDS:-1.0}
+      WS_CLIENT_QUEUE_SIZE: ${WS_CLIENT_QUEUE_SIZE:-100}
+      IMPORT_UPLOAD_DIR: ${IMPORT_UPLOAD_DIR:-/tmp/imports}
+      IMPORT_MAX_FILE_BYTES: ${IMPORT_MAX_FILE_BYTES:-20971520}
+      IMPORT_MAX_ROWS: ${IMPORT_MAX_ROWS:-100000}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}
@@ -69,6 +79,8 @@ services:
         soft: 16384
         hard: 16384
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       REPLICA_ID: api-2
       RUN_MIGRATIONS: "false"
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
@@ -76,6 +88,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      SEAT_LOCK_TTL_SECONDS: ${SEAT_LOCK_TTL_SECONDS:-600}
+      MAX_TICKETS_PER_USER_PER_EVENT: ${MAX_TICKETS_PER_USER_PER_EVENT:-4}
+      SERVICE_FEE_RATE: ${SERVICE_FEE_RATE:-0.05}
+      METRICS_FLUSH_INTERVAL_SECONDS: ${METRICS_FLUSH_INTERVAL_SECONDS:-1.0}
+      WS_CLIENT_QUEUE_SIZE: ${WS_CLIENT_QUEUE_SIZE:-100}
+      IMPORT_UPLOAD_DIR: ${IMPORT_UPLOAD_DIR:-/tmp/imports}
+      IMPORT_MAX_FILE_BYTES: ${IMPORT_MAX_FILE_BYTES:-20971520}
+      IMPORT_MAX_ROWS: ${IMPORT_MAX_ROWS:-100000}
       PAYMENT_SERVICE_URL: ${PAYMENT_SERVICE_URL:-http://mock-payment:8001}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret}
     volumes:
@@ -94,10 +114,18 @@ services:
       context: ./backend
     command: ["python", "-m", "app.worker"]
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       REPLICA_ID: worker-1
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://ticketing:ticketing_pass@postgres:5432/ticketing_db}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SEAT_LOCK_TTL_SECONDS: ${SEAT_LOCK_TTL_SECONDS:-600}
+      MAX_TICKETS_PER_USER_PER_EVENT: ${MAX_TICKETS_PER_USER_PER_EVENT:-4}
+      SERVICE_FEE_RATE: ${SERVICE_FEE_RATE:-0.05}
       WORKER_POLL_INTERVAL_SECONDS: ${WORKER_POLL_INTERVAL_SECONDS:-1.0}
+      IMPORT_UPLOAD_DIR: ${IMPORT_UPLOAD_DIR:-/tmp/imports}
+      IMPORT_MAX_FILE_BYTES: ${IMPORT_MAX_FILE_BYTES:-20971520}
+      IMPORT_MAX_ROWS: ${IMPORT_MAX_ROWS:-100000}
     volumes:
       - import_uploads:/tmp/imports
     depends_on:
@@ -140,7 +168,7 @@ services:
 
   # On-demand loadtest runner using Dockerized k6
   k6:
-    image: grafana/k6:latest
+    image: grafana/k6:0.54.0
     profiles: ["loadtest"]
     volumes:
       - ./loadtest:/scripts:ro

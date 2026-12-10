@@ -2,9 +2,13 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install project and test dependencies
+ARG INSTALL_DEV=false
 COPY pyproject.toml .
-RUN pip install --no-cache-dir ".[dev]"
+RUN if [ "$INSTALL_DEV" = "true" ]; then \
+        pip install --no-cache-dir ".[dev]"; \
+    else \
+        pip install --no-cache-dir "."; \
+    fi
 
 COPY . .
 RUN chmod +x /app/entrypoint.sh

@@ -498,9 +498,25 @@ export async function renderSeatMapPage(eventId) {
     renderSeatGrid();
   }
 
-  /** Apply a backend SeatEvent ({ seq, order_id, status, seat_ids: number[] }). */
-  function applySeatUpdateEvent(evt) {
-    if (evt.seq && evt.seq > lastSeq) lastSeq = evt.seq;
+  let catchingUp = false;
+
+  /** Apply a backend SeatEvent ({ seq, order_id, status, seat_ids: number[] }) with contiguous gap detection. */
+  function applySeatUpdateEvent(evt, { isCatchUp = false } = {}) {
+    if (typeof evt.seq === 'number') {
+      if (evt.seq <= lastSeq) return;
+      if (!isCatchUp && lastSeq > 0 && evt.seq > lastSeq + 1) {
+        const gapFrom = lastSeq;
+        const gapSize = evt.seq - lastSeq - 1;
+        if (gapSize > 500) {
+          lastSeq = evt.seq;
+          loadSeats(false);
+        } else {
+          catchUpSeatEvents(gapFrom);
+        }
+      }
+      if (evt.seq > lastSeq) lastSeq = evt.seq;
+    }
+
     const ids = Array.isArray(evt.seat_ids) ? evt.seat_ids : evt.seat_id ? [evt.seat_id] : [];
     const displaced = [];
 
@@ -522,15 +538,35 @@ export async function renderSeatMapPage(eventId) {
     }
   }
 
-  /** Replay missed seat_events deltas after reconnect. */
-  async function catchUpSeatEvents() {
-    if (!lastSeq) return;
-    const res = await apiRequest(`/api/v1/events/${eventId}/seat-events?after_seq=${lastSeq}`);
-    if (destroyed || !res.ok) return;
-    for (const delta of unwrapList(res.data)) {
-      applySeatUpdateEvent(delta);
+  /** Replay missed seat_events deltas after a detected sequence jump or reconnect. */
+  async function catchUpSeatEvents(fromSeq = lastSeq) {
+    if (catchingUp || fromSeq < 0) return;
+    catchingUp = true;
+    try {
+      const res = await apiRequest(`/api/v1/events/${eventId}/seat-events?after_seq=${fromSeq}&limit=500`);
+      if (destroyed || !res.ok) return;
+      const deltas = unwrapList(res.data);
+      if (deltas.length >= 500) {
+        await loadSeats(false);
+        return;
+      }
+      for (const delta of deltas) {
+        const ids = Array.isArray(delta.seat_ids) ? delta.seat_ids : [];
+        for (const sid of ids) {
+          const seat = seatMap.get(Number(sid));
+          if (seat) {
+            seat.status = delta.status;
+            patchSeatButton(seat.id, true);
+          }
+        }
+        if (typeof delta.seq === 'number' && delta.seq > lastSeq) {
+          lastSeq = delta.seq;
+        }
+      }
+      updateZoneFooterCount();
+    } finally {
+      catchingUp = false;
     }
-    updateZoneFooterCount();
   }
 
   function startTtlCountdown() {
@@ -1085,7 +1121,13 @@ export async function renderSeatMapPage(eventId) {
     buildUrl: () => `/ws/events/${eventId}?since_seq=${lastSeq}`,
     onMessage: (msg) => {
       if (msg.type === 'hello' && typeof msg.current_seq === 'number') {
-        if (msg.current_seq > lastSeq) lastSeq = msg.current_seq;
+        if (lastSeq === 0) {
+          lastSeq = msg.current_seq;
+        } else if (msg.current_seq - lastSeq > 500) {
+          // Missed window exceeds WS 500-delta replay cap -> reload full seat snapshot
+          lastSeq = msg.current_seq;
+          loadSeats(false);
+        }
         const label = content.querySelector('#ws-label');
         if (label) label.textContent = `Live · seq #${lastSeq}`;
       } else if (msg.type === 'seat_update' || msg.type === 'seat_status_changed') {
@@ -1100,9 +1142,6 @@ export async function renderSeatMapPage(eventId) {
       dot.className = `w-1.5 h-1.5 rounded-full ${
         state === 'live' ? 'bg-emerald-400' : state === 'revoked' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'
       }`;
-      if (state === 'live' && lastSeq > 0) {
-        catchUpSeatEvents();
-      }
     },
     onAuthRevoked: () => showSessionExpiredModal(location.hash),
   });
