@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute
 from httpx import AsyncClient
 import pytest
 
@@ -50,13 +50,21 @@ def _sample_event_payload() -> dict:
 
 
 def test_all_api_routes_declare_explicit_auth_policy() -> None:
-    """Fail if any /api/v1 route lacks either @public_endpoint or require_roles(...)."""
+    """Fail if any /api/v1 HTTP route or /ws/* WebSocket route lacks explicit auth enforcement."""
     undeclared: list[str] = []
+    ws_routes: list[APIWebSocketRoute] = []
     for route in app.routes:
         if isinstance(route, APIRoute) and route.path.startswith("/api/v1"):
             is_public, roles = _extract_required_roles(route)
             if not is_public and not roles:
                 undeclared.append(f"{','.join(route.methods)} {route.path}")
+        elif isinstance(route, APIWebSocketRoute) and route.path.startswith("/ws/"):
+            ws_routes.append(route)
+            # Every WebSocket endpoint must invoke _authenticate_ws inside its handler
+            co_names = route.endpoint.__code__.co_names
+            if "_authenticate_ws" not in co_names:
+                undeclared.append(f"WS {route.path}")
+    assert ws_routes, "Expected /ws/* routes to be registered"
     assert not undeclared, f"Routes missing auth policy metadata: {undeclared}"
 
 
@@ -168,7 +176,7 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
         },
         ("GET", "/api/v1/events"): {"expected_ok": {200}},
         ("GET", "/api/v1/events/{event_id}"): {
-            "path": f"/api/v1/events/{event_id}",
+            "path": f"/api/v1/events/{open_ev_id}",
             "expected_ok": {200},
         },
         ("PUT", "/api/v1/events/{event_id}"): {
@@ -185,11 +193,11 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
             "expected_ok": {200},
         },
         ("GET", "/api/v1/events/{event_id}/seats"): {
-            "path": f"/api/v1/events/{event_id}/seats",
+            "path": f"/api/v1/events/{open_ev_id}/seats",
             "expected_ok": {200},
         },
         ("GET", "/api/v1/events/{event_id}/seat-events"): {
-            "path": f"/api/v1/events/{event_id}/seat-events?after_seq=0",
+            "path": f"/api/v1/events/{open_ev_id}/seat-events?after_seq=0",
             "expected_ok": {200},
         },
         ("GET", "/api/v1/monitoring/metrics"): {
@@ -201,7 +209,7 @@ async def test_rbac_matrix_across_all_protected_endpoints(client: AsyncClient) -
             "expected_ok": {200},
         },
         ("GET", "/api/v1/events/{event_id}/report.xlsx"): {
-            "path": f"/api/v1/events/{event_id}/report.xlsx?tz=Asia/Taipei",
+            "path": f"/api/v1/events/{open_ev_id}/report.xlsx?tz=Asia/Taipei",
             "expected_ok": {200},
         },
         ("POST", "/api/v1/events/{event_id}/seats/import"): {

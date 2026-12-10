@@ -161,6 +161,8 @@ class FrontendArchitectureAndContractTests(unittest.TestCase):
         self.assertNotIn("activeOrder.seats", seat_src, "OrderResponse uses order.items, not order.seats")
         self.assertIn("seat_update", seat_src)
         self.assertIn("seat_ids", seat_src)
+        self.assertIn("evt.seq > lastSeq + 1", seat_src, "Missing contiguous seq gap detection")
+        self.assertIn("msg.current_seq - lastSeq > 500", seat_src, "Missing >500 gap snapshot fallback")
 
         orders_src = (FRONTEND_DIR / "js/pages/orders.js").read_text(encoding="utf-8")
         self.assertNotIn("Number(btn.dataset.viewId)", orders_src, "OrderResponse.id is a UUID string")
