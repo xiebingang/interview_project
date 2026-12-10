@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import (
     AuthenticatedUser,
+    USER_CACHE_TTL_SECONDS,
     require_roles,
+    serialize_user_auth_state,
     user_auth_cache_key,
 )
 from app.db import get_db
@@ -108,7 +110,13 @@ async def update_user(
     if changed:
         try:
             redis = get_redis()
+            # Delete then write fresh auth_version so concurrent SET NX cache misses cannot poison Redis
             await redis.delete(user_auth_cache_key(target.id))
+            await redis.set(
+                user_auth_cache_key(target.id),
+                serialize_user_auth_state(target),
+                ex=USER_CACHE_TTL_SECONDS,
+            )
             await redis.publish(
                 WS_AUTH_REVOKE_CHANNEL,
                 json.dumps({"user_id": target.id}),

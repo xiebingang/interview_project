@@ -1,4 +1,4 @@
-"""FastAPI auth dependencies, Redis fail-closed validation, and RBAC metadata."""
+"""FastAPI auth dependencies, Redis fail-closed validation, race-free cache population, and RBAC metadata."""
 
 from dataclasses import dataclass
 import json
@@ -36,6 +36,17 @@ class AuthenticatedUser:
 def user_auth_cache_key(user_id: int) -> str:
     """Return the Redis key storing cached user auth state."""
     return f"auth:user:{user_id}"
+
+
+def serialize_user_auth_state(user: User) -> str:
+    """Serialize authoritative User auth fields for Redis cache storage."""
+    return json.dumps(
+        {
+            "is_active": user.is_active,
+            "role": str(user.role),
+            "auth_version": int(user.auth_version),
+        }
+    )
 
 
 def revoked_token_key(jti: str) -> str:
@@ -85,15 +96,20 @@ async def get_current_user(
             raise AppError("UNAUTHORIZED", "User not found", status_code=401)
         state = {
             "is_active": user.is_active,
-            "role": user.role,
-            "auth_version": user.auth_version,
+            "role": str(user.role),
+            "auth_version": int(user.auth_version),
         }
         try:
+            # Use NX so a slow cache-miss reader never overwrites a newer Admin auth_version update
             await redis.set(
                 user_auth_cache_key(token.user_id),
                 json.dumps(state),
                 ex=USER_CACHE_TTL_SECONDS,
+                nx=True,
             )
+            refreshed_raw = await redis.get(user_auth_cache_key(token.user_id))
+            if refreshed_raw is not None:
+                state = json.loads(refreshed_raw)
         except Exception as exc:
             logger.warning("Failed to populate auth cache for user %s: %s", token.user_id, exc)
 

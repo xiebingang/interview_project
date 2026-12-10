@@ -113,11 +113,12 @@ async def _send_webhook_callback(
     *,
     order_id: str,
     payment_id: str,
+    amount: int,
     status: str,
     delay_ms: int,
     request_id: str,
 ) -> None:
-    """Deliver an HMAC-signed webhook callback after the simulated payment delay."""
+    """Deliver an HMAC-signed webhook callback with exponential-backoff retries on transient errors."""
     if delay_ms > 0:
         await asyncio.sleep(delay_ms / 1000.0)
 
@@ -130,6 +131,7 @@ async def _send_webhook_callback(
         {
             "order_id": order_id,
             "payment_id": payment_id,
+            "amount": amount,
             "status": status,
         },
         separators=(",", ":"),
@@ -137,34 +139,48 @@ async def _send_webhook_callback(
     ).encode("utf-8")
     signature = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                callback_url,
-                content=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Webhook-Signature": signature,
-                    "X-Request-Id": request_id,
-                },
-            )
-            await emit_stream_log(
-                request_id=request_id,
-                method="POST",
-                path=callback_url,
-                status_code=resp.status_code,
-                message=f"Webhook delivered order_id={order_id} status={status} http={resp.status_code}",
-            )
-    except Exception as exc:
-        logger.error("Webhook delivery failed for order_id=%s: %s", order_id, exc)
-        await emit_stream_log(
-            request_id=request_id,
-            method="POST",
-            path=callback_url,
-            status_code=0,
-            level="ERROR",
-            message=f"Webhook delivery failed order_id={order_id}: {exc}",
-        )
+    retry_delays = (0.0, 0.25, 0.8, 2.0)
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        for attempt, wait_sec in enumerate(retry_delays, start=1):
+            if wait_sec > 0:
+                await asyncio.sleep(wait_sec)
+            try:
+                resp = await client.post(
+                    callback_url,
+                    content=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Webhook-Signature": signature,
+                        "X-Request-Id": request_id,
+                    },
+                )
+                await emit_stream_log(
+                    request_id=request_id,
+                    method="POST",
+                    path=callback_url,
+                    status_code=resp.status_code,
+                    message=(
+                        f"Webhook attempt={attempt} order_id={order_id} "
+                        f"status={status} http={resp.status_code}"
+                    ),
+                )
+                if resp.status_code < 500:
+                    return
+            except Exception as exc:
+                logger.error(
+                    "Webhook attempt=%d failed for order_id=%s: %s",
+                    attempt,
+                    order_id,
+                    exc,
+                )
+                await emit_stream_log(
+                    request_id=request_id,
+                    method="POST",
+                    path=callback_url,
+                    status_code=0,
+                    level="ERROR",
+                    message=f"Webhook attempt={attempt} failed order_id={order_id}: {exc}",
+                )
 
 
 @app.post("/payments", status_code=202)
@@ -185,6 +201,7 @@ async def create_payment(
         _send_webhook_callback(
             order_id=payload.order_id,
             payment_id=payment_id,
+            amount=payload.amount,
             status=payload.simulate_result,
             delay_ms=delay_ms,
             request_id=request_id,

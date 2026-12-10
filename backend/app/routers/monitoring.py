@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.dependencies import AuthenticatedUser, get_current_user, require_roles
 from app.db import async_session_factory, get_db
 from app.errors import AppError
-from app.models.event import Event
+from app.models.event import Event, EventStatus
 from app.models.monitoring import Alert, SeatEvent
 from app.models.user import UserRole
 from app.services.metrics import get_aggregated_metrics
@@ -167,6 +167,13 @@ async def ws_event_seats(
             event = await session.scalar(select(Event).where(Event.id == event_id))
             if event is None:
                 await websocket.close(code=4004, reason="EVENT_NOT_FOUND")
+                return
+            if (
+                event.status == EventStatus.DRAFT
+                and user.role != UserRole.ADMIN
+                and event.owner_id != user.id
+            ):
+                await websocket.close(code=4003, reason="FORBIDDEN")
                 return
             current_seq = int(event.seat_event_seq)
             await websocket.send_json(

@@ -71,3 +71,4 @@ class PaymentWebhookPayload(BaseModel):
     order_id: str
     payment_id: str
     status: Literal["success", "fail"]
+    amount: int | None = Field(default=None, ge=0)

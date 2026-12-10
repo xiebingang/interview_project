@@ -1,7 +1,8 @@
-"""High-speed bulk seat import service using PostgreSQL COPY and staging-table validation."""
+"""High-speed bulk seat import service with incremental COPY progress and stale-job crash recovery."""
 
+import asyncio
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
@@ -10,18 +11,21 @@ from pathlib import Path
 import uuid
 
 from fastapi import UploadFile
-from sqlalchemy import select, text
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.db import async_session_factory
 from app.errors import AppError
 from app.logging_stream import emit_log_event
-from app.models.import_job import ImportJob, ImportJobStatus, ImportMode
+from app.models.import_job import ImportJob, ImportJobError, ImportJobStatus, ImportMode
 from app.models.user import User
 
 logger = logging.getLogger("app.services.seat_import")
 
 UPLOAD_CHUNK_SIZE = 64 * 1024  # 64KB streaming chunks
+IMPORT_PROGRESS_CHUNK_ROWS = 10_000  # Commit real progress ticks every 10k rows copied
+IMPORT_STALE_SECONDS = 120  # Reclaim PROCESSING jobs left orphaned by a worker crash (kill -9)
 
 
 async def save_upload_streaming(upload: UploadFile) -> tuple[str, str, str]:
@@ -75,7 +79,7 @@ async def save_upload_streaming(upload: UploadFile) -> tuple[str, str, str]:
 def _parse_seat_file(
     file_path: str, file_format: str, max_rows: int
 ) -> tuple[list[tuple[int, str, str, str]], list[tuple[int, str, str]], int]:
-    """Parse CSV or JSON into (copy_records, format_errors, total_rows)."""
+    """Parse CSV or JSON into (copy_records, format_errors, total_rows) off the event loop."""
     copy_records: list[tuple[int, str, str, str]] = []
     format_errors: list[tuple[int, str, str]] = []
     total_rows = 0
@@ -130,16 +134,50 @@ async def _is_creator_active(session: AsyncSession, user_id: int) -> bool:
     return bool(active)
 
 
-async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | None:
-    """Execute a single PENDING import job using PostgreSQL COPY and staging validation."""
+async def _commit_progress_tick(job_id: str, total_rows: int, processed_rows: int) -> None:
+    """Persist real incremental row progress on a separate DB connection without dropping TEMP tables."""
+    async with async_session_factory() as prog_session:
+        await prog_session.execute(
+            update(ImportJob)
+            .where(ImportJob.id == job_id)
+            .values(
+                total_rows=total_rows,
+                processed_rows=processed_rows,
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+        await prog_session.commit()
+
+
+async def process_import_job(
+    session: AsyncSession,
+    job_id: str,
+    *,
+    reclaim_stale_seconds: int = IMPORT_STALE_SECONDS,
+) -> ImportJob | None:
+    """Execute a PENDING (or stale crashed PROCESSING) import job using chunked COPY and staging SQL."""
     settings = get_settings()
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(seconds=reclaim_stale_seconds)
+
     job = await session.scalar(
         select(ImportJob)
-        .where(ImportJob.id == job_id, ImportJob.status == ImportJobStatus.PENDING)
+        .where(
+            ImportJob.id == job_id,
+            or_(
+                ImportJob.status == ImportJobStatus.PENDING,
+                (ImportJob.status == ImportJobStatus.PROCESSING)
+                & (ImportJob.updated_at <= stale_cutoff),
+            ),
+        )
         .with_for_update(skip_locked=True)
     )
     if job is None:
         return None
+
+    was_reclaimed = job.status == ImportJobStatus.PROCESSING
+    if was_reclaimed:
+        # Clear any partial error rows from a previous crashed run before re-processing
+        await session.execute(delete(ImportJobError).where(ImportJobError.job_id == job.id))
 
     # Q5.2 check #1: Abort immediately if creator was deactivated before job start
     if not await _is_creator_active(session, job.created_by):
@@ -156,13 +194,24 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
         )
         return job
 
+    if not os.path.exists(job.file_path):
+        job.status = ImportJobStatus.FAILED
+        job.error_message = "Import source file is no longer available on disk"
+        job.updated_at = datetime.now(timezone.utc)
+        await session.commit()
+        return job
+
     job.status = ImportJobStatus.PROCESSING
+    job.processed_rows = 0
     job.updated_at = datetime.now(timezone.utc)
     await session.commit()
 
     try:
-        copy_records, format_errors, total_rows = _parse_seat_file(
-            job.file_path, job.file_format, settings.import_max_rows
+        copy_records, format_errors, total_rows = await asyncio.to_thread(
+            _parse_seat_file,
+            job.file_path,
+            job.file_format,
+            settings.import_max_rows,
         )
     except Exception as exc:
         job.status = ImportJobStatus.FAILED
@@ -171,12 +220,9 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
         await session.commit()
         return job
 
-    job.total_rows = total_rows
-    job.processed_rows = total_rows // 2
-    job.updated_at = datetime.now(timezone.utc)
-    await session.commit()
+    await _commit_progress_tick(job.id, total_rows=total_rows, processed_rows=len(format_errors))
 
-    # Run staging COPY, set-based validation, and final insert inside one transaction
+    # Run chunked staging COPY, set-based validation, and final insert inside one transaction
     conn = await session.connection()
     raw_sa = await conn.get_raw_connection()
     asyncpg_conn = raw_sa.driver_connection
@@ -194,12 +240,18 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
         )
     )
 
-    if copy_records:
+    staged_so_far = len(format_errors)
+    for start in range(0, len(copy_records), IMPORT_PROGRESS_CHUNK_ROWS):
+        chunk = copy_records[start : start + IMPORT_PROGRESS_CHUNK_ROWS]
         await asyncpg_conn.copy_records_to_table(
             "staging_seats",
-            records=copy_records,
+            records=chunk,
             columns=["row_num", "zone_code", "row_label", "seat_number"],
         )
+        staged_so_far += len(chunk)
+        # Report real staged progress (cap at total_rows - 1 until final validation/insert commits)
+        visible_progress = min(max(0, total_rows - 1), staged_so_far) if total_rows > 1 else 0
+        await _commit_progress_tick(job.id, total_rows=total_rows, processed_rows=visible_progress)
 
     # Single set-based query classifies all invalid rows (unknown zone, in-file dup, DB dup)
     validation_sql = text(
@@ -262,10 +314,10 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
         return job
 
     inserted_count = 0
+    error_message: str | None = None
     if job.mode == ImportMode.ALL_OR_NOTHING and all_error_records:
-        # Reject entire batch, but persist row-level error report for inspection
         final_status = ImportJobStatus.FAILED
-        job.error_message = f"Aborted in all_or_nothing mode due to {len(all_error_records)} invalid row(s)"
+        error_message = f"Aborted in all_or_nothing mode due to {len(all_error_records)} invalid row(s)"
     else:
         insert_sql = text(
             """
@@ -301,14 +353,23 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
             columns=["job_id", "row_number", "raw_data", "reason"],
         )
 
-    job.status = final_status
-    job.processed_rows = total_rows
-    job.success_count = inserted_count
-    job.error_count = len(all_error_records)
-    job.updated_at = datetime.now(timezone.utc)
+    await session.execute(
+        update(ImportJob)
+        .where(ImportJob.id == job.id)
+        .values(
+            status=final_status,
+            total_rows=total_rows,
+            processed_rows=total_rows,
+            success_count=inserted_count,
+            error_count=len(all_error_records),
+            error_message=error_message,
+            updated_at=datetime.now(timezone.utc),
+        )
+    )
     await session.commit()
+    await session.refresh(job)
 
-    # Clean up temporary upload file once processed
+    # Clean up temporary upload file once terminal state is durably committed
     if os.path.exists(job.file_path):
         try:
             os.remove(job.file_path)
@@ -328,19 +389,35 @@ async def process_import_job(session: AsyncSession, job_id: str) -> ImportJob | 
     return job
 
 
-async def process_pending_imports_once(session: AsyncSession) -> int:
-    """Pick up and process pending import jobs in FIFO order."""
+async def process_pending_imports_once(
+    session: AsyncSession,
+    *,
+    reclaim_stale_seconds: int = IMPORT_STALE_SECONDS,
+) -> int:
+    """Pick up PENDING import jobs (plus orphaned stale PROCESSING jobs) in FIFO order."""
+    stale_cutoff = datetime.now(timezone.utc) - timedelta(seconds=reclaim_stale_seconds)
     job_ids = (
         await session.scalars(
             select(ImportJob.id)
-            .where(ImportJob.status == ImportJobStatus.PENDING)
+            .where(
+                or_(
+                    ImportJob.status == ImportJobStatus.PENDING,
+                    (ImportJob.status == ImportJobStatus.PROCESSING)
+                    & (ImportJob.updated_at <= stale_cutoff),
+                )
+            )
             .order_by(ImportJob.created_at.asc())
             .limit(5)
         )
     ).all()
+
     processed = 0
     for jid in job_ids:
-        res = await process_import_job(session, jid)
+        res = await process_import_job(
+            session,
+            jid,
+            reclaim_stale_seconds=reclaim_stale_seconds,
+        )
         if res is not None:
             processed += 1
     return processed

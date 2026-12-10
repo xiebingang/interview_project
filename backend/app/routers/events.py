@@ -8,7 +8,7 @@ from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import func, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -93,13 +93,23 @@ def _decode_cursor(cursor: str) -> tuple[datetime, int]:
         raise AppError("INVALID_CURSOR", "Malformed pagination cursor", status_code=400) from exc
 
 
+def _ensure_event_visible(event: Event, user: AuthenticatedUser) -> None:
+    """Block non-owners and Viewers from viewing unpublished DRAFT events."""
+    if event.status == EventStatus.DRAFT:
+        if user.role == UserRole.ADMIN or event.owner_id == user.id:
+            return
+        raise AppError("FORBIDDEN", "Draft events are only visible to their creator or an Admin", status_code=403)
+
+
 @router.post("/events", response_model=EventResponse, status_code=201)
 async def create_event(
     payload: EventCreateRequest,
     current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER),
     db: AsyncSession = Depends(get_db),
 ) -> EventResponse:
-    """Create a new draft event along with its pricing zones."""
+    """Create a new draft event along with its pricing zones using authoritative DB clock."""
+    db_now = await db.scalar(select(func.now()))
+    assert db_now is not None
     event = Event(
         owner_id=current_user.id,
         title=payload.title,
@@ -110,6 +120,8 @@ async def create_event(
         sale_end_at=payload.sale_end_at,
         status=EventStatus.DRAFT,
         version=1,
+        created_at=db_now,
+        updated_at=db_now,
     )
     for z in payload.zones:
         event.zones.append(EventZone(code=z.code, name=z.name, price=z.price))
@@ -129,12 +141,19 @@ async def list_events(
     sort_order: Literal["asc", "desc"] = Query(default="desc"),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
-    _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
+    current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
     db: AsyncSession = Depends(get_db),
 ) -> EventListResponse:
-    """List events using keyset pagination so concurrent inserts never cause duplicates or skips."""
+    """List events using keyset pagination; DRAFT events are visible only to their owner or Admin."""
     sort_col = Event.created_at if sort_by == "created_at" else Event.sale_start_at
     stmt = select(Event)
+
+    if current_user.role == UserRole.VIEWER:
+        stmt = stmt.where(Event.status == EventStatus.PUBLISHED)
+    elif current_user.role == UserRole.USER:
+        stmt = stmt.where(
+            or_(Event.status == EventStatus.PUBLISHED, Event.owner_id == current_user.id)
+        )
 
     if category:
         stmt = stmt.where(Event.category == category)
@@ -174,13 +193,14 @@ async def list_events(
 @router.get("/events/{event_id}", response_model=EventResponse)
 async def get_event(
     event_id: int,
-    _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
+    current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
     db: AsyncSession = Depends(get_db),
 ) -> EventResponse:
     """Fetch a single event and its pricing zones."""
     event = await db.scalar(select(Event).where(Event.id == event_id))
     if event is None:
         raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
+    _ensure_event_visible(event, current_user)
     return _to_event_response(event)
 
 
@@ -307,13 +327,14 @@ async def list_event_seats(
     status: Literal["AVAILABLE", "LOCKED", "SOLD"] | None = Query(default=None),
     cursor: int | None = Query(default=None, description="Last seen seat ID"),
     limit: int = Query(default=100, ge=1, le=500),
-    _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
+    current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
     db: AsyncSession = Depends(get_db),
 ) -> SeatListResponse:
     """List seats for an event using ID keyset pagination alongside authoritative last_seq."""
     event = await db.scalar(select(Event).where(Event.id == event_id))
     if event is None:
         raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
+    _ensure_event_visible(event, current_user)
 
     stmt = select(Seat).where(Seat.event_id == event_id)
     if zone_code:
@@ -351,13 +372,14 @@ async def list_seat_events(
     event_id: int,
     after_seq: int = Query(default=0, ge=0, description="Return deltas with seq > after_seq"),
     limit: int = Query(default=200, ge=1, le=1000),
-    _user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
+    current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER, UserRole.VIEWER),
     db: AsyncSession = Depends(get_db),
 ) -> list[SeatEventResponse]:
     """Return ordered seat status deltas after a client's last known sequence number (Q4.2)."""
-    exists = await db.scalar(select(Event.id).where(Event.id == event_id))
-    if exists is None:
+    event = await db.scalar(select(Event).where(Event.id == event_id))
+    if event is None:
         raise AppError("EVENT_NOT_FOUND", "Event not found", status_code=404)
+    _ensure_event_visible(event, current_user)
 
     deltas = (
         await db.scalars(

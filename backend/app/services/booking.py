@@ -33,6 +33,9 @@ from app.services.metrics import metrics_collector
 
 logger = logging.getLogger("app.services.booking")
 
+# Stale lease timeout for reclaiming orphaned PROCESSING idempotency keys after a crash (kill -9)
+IDEMPOTENCY_STALE_SECONDS = 30
+
 
 def calculate_service_fee(subtotal: int, rate: float = 0.05) -> int:
     """Calculate service fee rounded half-up to the nearest integer currency unit."""
@@ -127,8 +130,20 @@ async def _release_order_resources(
     target_order_status: str,
     db_now: datetime,
 ) -> None:
-    """Release locked seats, mark order items RELEASED, restore user quota, and write outbox."""
-    seat_ids = [it.seat_id for it in order.items]
+    """Release locked seats, mark order items RELEASED, restore user quota, and write outbox.
+
+    Follows the global lock hierarchy: Order -> UserEventQuota -> Seat (id ASC) to prevent deadlocks.
+    """
+    quota = await db.scalar(
+        select(UserEventQuota)
+        .where(
+            UserEventQuota.user_id == order.user_id,
+            UserEventQuota.event_id == order.event_id,
+        )
+        .with_for_update()
+    )
+
+    seat_ids = sorted(it.seat_id for it in order.items)
     seats = (
         await db.scalars(
             select(Seat).where(Seat.id.in_(seat_ids)).order_by(Seat.id.asc()).with_for_update()
@@ -147,15 +162,8 @@ async def _release_order_resources(
     order.status = target_order_status
     order.updated_at = db_now
 
-    # Atomically restore user quota (clamped >= 0 by DB check constraint)
-    await db.execute(
-        update(UserEventQuota)
-        .where(
-            UserEventQuota.user_id == order.user_id,
-            UserEventQuota.event_id == order.event_id,
-        )
-        .values(active_count=UserEventQuota.active_count - len(order.items))
-    )
+    if quota is not None:
+        quota.active_count = max(0, quota.active_count - len(order.items))
 
     await _emit_seat_change_outbox(db, order.event_id, seats, SeatStatus.AVAILABLE, order.id)
 
@@ -176,6 +184,7 @@ async def create_order_atomic(
     # Step 1: Claim idempotency key in a short committed TX so concurrent retries observe PROCESSING
     claimed_key = False
     if idempotency_key:
+        claim_now = await _db_now(db, now_offset_seconds)
         insert_idem = (
             pg_insert(IdempotencyKey)
             .values(
@@ -183,6 +192,8 @@ async def create_order_atomic(
                 key=idempotency_key,
                 request_hash=req_hash,
                 status=IdempotencyStatus.PROCESSING,
+                created_at=claim_now,
+                updated_at=claim_now,
             )
             .on_conflict_do_nothing(index_elements=["user_id", "key"])
             .returning(IdempotencyKey.key)
@@ -206,12 +217,35 @@ async def create_order_atomic(
                     status_code=422,
                 )
             if existing.status == IdempotencyStatus.PROCESSING:
-                raise AppError(
-                    "IDEMPOTENCY_IN_PROGRESS",
-                    "A request with this Idempotency-Key is currently being processed",
-                    status_code=409,
+                age_sec = (claim_now - existing.updated_at).total_seconds()
+                if age_sec < IDEMPOTENCY_STALE_SECONDS:
+                    raise AppError(
+                        "IDEMPOTENCY_IN_PROGRESS",
+                        "A request with this Idempotency-Key is currently being processed",
+                        status_code=409,
+                    )
+                # Reclaim orphaned PROCESSING key left behind by a crashed API replica (kill -9)
+                reclaimed = await db.scalar(
+                    update(IdempotencyKey)
+                    .where(
+                        IdempotencyKey.user_id == user_id,
+                        IdempotencyKey.key == idempotency_key,
+                        IdempotencyKey.status == IdempotencyStatus.PROCESSING,
+                        IdempotencyKey.updated_at == existing.updated_at,
+                    )
+                    .values(updated_at=claim_now)
+                    .returning(IdempotencyKey.key)
                 )
-            return OrderResponse(**existing.response_body), existing.response_status or 200
+                if reclaimed is None:
+                    raise AppError(
+                        "IDEMPOTENCY_IN_PROGRESS",
+                        "A request with this Idempotency-Key is currently being processed",
+                        status_code=409,
+                    )
+                await db.commit()
+                claimed_key = True
+            else:
+                return OrderResponse(**existing.response_body), existing.response_status or 200
 
     try:
         db_now = await _db_now(db, now_offset_seconds)
@@ -418,12 +452,20 @@ async def handle_payment_webhook(
     payment_id: str,
     status: str,
     request_id: str,
+    amount: int | None = None,
     now_offset_seconds: int = 0,
 ) -> OrderResponse:
     """Idempotently apply payment webhook result to a locked order."""
     order = await db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise AppError("ORDER_NOT_FOUND", "Order not found", status_code=404)
+
+    if amount is not None and amount != order.total_amount:
+        raise AppError(
+            "PAYMENT_AMOUNT_MISMATCH",
+            f"Webhook amount {amount} does not match order total {order.total_amount}",
+            status_code=422,
+        )
 
     # Idempotent replay handling for already-finalized orders
     if order.status in (OrderStatus.PAID, OrderStatus.CANCELLED, OrderStatus.EXPIRED):
@@ -507,7 +549,7 @@ async def expire_pending_orders_once(
     if not expired_orders:
         return 0
 
-    for order in expired_orders:
+    for order in sorted(expired_orders, key=lambda o: (o.user_id, o.event_id, o.id)):
         await _release_order_resources(db, order, OrderStatus.EXPIRED, db_now)
 
     await db.commit()

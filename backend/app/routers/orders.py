@@ -25,6 +25,7 @@ from app.schemas.order import (
     PaymentWebhookPayload,
 )
 from app.services.booking import (
+    _db_now,
     cancel_order_atomic,
     create_order_atomic,
     handle_payment_webhook,
@@ -111,8 +112,8 @@ async def pay_order(
     current_user: AuthenticatedUser = require_roles(UserRole.ADMIN, UserRole.USER),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    """Initiate payment via the mock-payment service, propagating X-Request-Id."""
-    order = await db.scalar(select(Order).where(Order.id == order_id))
+    """Idempotently initiate payment via mock-payment, locking Order to prevent double charges."""
+    order = await db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise AppError("ORDER_NOT_FOUND", "Order not found", status_code=404)
     ensure_owner_or_admin(order.user_id, current_user)
@@ -122,6 +123,21 @@ async def pay_order(
             f"Order cannot be paid in status {order.status}",
             status_code=409,
         )
+    db_now = await _db_now(db)
+    if order.expires_at <= db_now:
+        raise AppError(
+            "ORDER_EXPIRED",
+            "Seat reservation has already expired",
+            status_code=409,
+        )
+
+    # Idempotent guard: if payment was already initiated for this pending order, do not double-charge
+    if order.payment_id is not None:
+        return {
+            "payment_id": order.payment_id,
+            "order_id": order.id,
+            "status": "ACCEPTED",
+        }
 
     settings = get_settings()
     request_id = getattr(request.state, "request_id", "")
@@ -138,13 +154,17 @@ async def pay_order(
                 headers={"X-Request-Id": request_id},
             )
             resp.raise_for_status()
-            return resp.json()
+            resp_data = resp.json()
     except Exception as exc:
         raise AppError(
             "PAYMENT_SERVICE_ERROR",
             f"Failed to contact mock payment service: {exc}",
             status_code=502,
         ) from exc
+
+    order.payment_id = str(resp_data.get("payment_id") or "") or None
+    await db.commit()
+    return resp_data
 
 
 @router.post("/payments/webhook", response_model=OrderResponse)
@@ -170,5 +190,6 @@ async def payment_webhook(
         order_id=parsed.order_id,
         payment_id=parsed.payment_id,
         status=parsed.status,
+        amount=parsed.amount,
         request_id=request_id,
     )
